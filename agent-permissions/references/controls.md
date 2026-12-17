@@ -1,20 +1,21 @@
 # Controls, gates, and deny lists
 
-Shared vocabulary for every harness reference. A finding is *protected* only when an **enforced** tier (T1–T5) covers it; T6–T7 are **advisory** and never close a finding on their own.
+**Enforced (T1–T5)** controls act deterministically outside the model. Only credit the routes they cover. A **Model gate (M)** reviews actions probabilistically. **Advisory (T6–T7)** files steer indexing or behaviour. Neither M nor T6–T7 ever closes a finding.
 
 ## Control tiers
 
-Ranked strongest → weakest. Controls low on this list are routinely mistaken for controls high on it.
+Check **reach** across file tools, subprocesses, hooks, connected services and network routes. A configured rule is **inert** when the running version, platform, scope or syntax prevents it from taking effect.
 
-| Tier | Control | Stops | Does NOT stop |
+| Band / tier | Control | Stops | Does NOT stop |
 |---|---|---|---|
-| **T1** | OS sandbox (Seatbelt, bubblewrap/Landlock, container, VM) | Subprocesses and agent-written scripts reading denied paths; writes outside the boundary; with network isolation, unapproved egress | Disclosure of anything it *allows* to be read (the sandbox "does not change what is sent to the model"); DNS if the resolver is allowed; domain fronting past a non-TLS-terminating proxy; Unix-socket escapes (`docker.sock`); escalation via writable `$PATH` or shell rc files |
-| **T2** | Egress allowlist (default-deny firewall, proxy, no route) | `curl` to attacker hosts; most naive exfil | DNS exfil; smuggling to an *allowed* domain (gist, PR, public repo); MCP servers and setup steps that run outside the enforcement point |
-| **T3** | Credential scrub (env unset/mask, launch shell without secrets, short-lived tokens) | `env`/`printenv` dumping tokens into the transcript; tokens leaving with an escaped request (mask) | Secrets in files the agent may read; ambient auth stored in files (`~/.aws/credentials`, `gh` hosts) unless also denied |
-| **T4** | Harness deny/ask rule on paths, tools, commands | The harness's own Read/Edit/Bash/WebFetch calls that match; removing a tool from the model's context entirely | Arbitrary subprocesses (`python -c "open('.env')"`); argument injection and interpreter/wrapper evasion (`npx`, `docker exec`, `devbox run`); encoding (`base64 -d \| sh`); MCP tools |
-| **T5** | Hook / pre-tool gate (deterministic program inspecting each call) | Whatever it can express in code on its trigger surface, including content-based egress DLP | Anything outside its trigger surface; a session that rewrites hook config; the hook's own bugs; fail-open on error/timeout |
-| **T6** | Ignore file (`.gitignore`, `.cursorignore`, `.geminiignore`, `.aiderignore`, `.clineignore`, `.rooignore`, `.kiroignore`) | Accidental indexing, @-mention inclusion, search noise | `cat`, any subprocess, any MCP server; vendors say so verbatim (Cursor: terminal and MCP "cannot block access"; Cline: "not a security or access-control boundary") |
-| **T7** | Instruction file (`AGENTS.md`, `CLAUDE.md`, rules, "block instructions" for a classifier) | Well-intentioned model error, somewhat | Anything adversarial; competes with injected instructions; dropped under context pressure. Never the answer to "what stops this?" for a Critical finding |
+| **Enforced T1** | OS sandbox (Seatbelt, bubblewrap/Landlock, container, VM) | Subprocesses and agent-written scripts reading denied paths; writes outside the boundary; with network isolation, unapproved egress | Disclosure of anything it *allows* to be read (the sandbox "does not change what is sent to the model"); DNS if the resolver is allowed; domain fronting past a non-TLS-terminating proxy; Unix-socket escapes (`docker.sock`); escalation via writable `$PATH` or shell rc files |
+| **Enforced T2** | Egress allowlist (default-deny firewall, proxy, no route) | `curl` to attacker hosts; most naive exfil | DNS exfil; smuggling to an *allowed* domain (gist, PR, public repo); MCP servers and setup steps that run outside the enforcement point |
+| **Enforced T3** | Credential scrub (env unset/mask, launch shell without secrets, short-lived tokens) | `env`/`printenv` dumping tokens into the transcript; tokens leaving with an escaped request (mask) | Secrets in files the agent may read; ambient auth stored in files (`~/.aws/credentials`, `gh` hosts) unless also denied; secrets held by other processes inside the boundary (`/proc/<pid>/environ`, process memory, open file descriptors) |
+| **Enforced T4** | Harness deny/ask rule on paths, tools, commands | The harness's own Read/Edit/Bash/WebFetch calls that match; removing a tool from the model's context entirely | Arbitrary subprocesses (`python -c "open('.env')"`); argument injection and interpreter/wrapper evasion (`npx`, `docker exec`, `devbox run`); encoding (`base64 -d \| sh`); MCP tools |
+| **Enforced T5** | Hook / pre-tool gate (deterministic program inspecting each call) | Whatever it can express in code on its trigger surface, including content-based egress DLP | Anything outside its trigger surface; a session that rewrites hook config; the hook's own bugs; fail-open on error/timeout |
+| **Model gate M** | Classifier reviewers in Claude Code auto mode, Codex `auto_review`, Copilot assisted permissions, Kiro `approve-for-me`, Grok Build auto-review and Gemini `enableConseca` | Reduce click fatigue on actions already contained by T1–T5 | Reviewer errors regardless of model. [Anthropic](https://www.anthropic.com/engineering/claude-code-auto-mode) measured 17% misses on real overeager actions. [Codex](https://learn.chatgpt.com/docs/sandboxing/auto-review) warns the reviewer can make mistakes. Never closes a finding. |
+| **Advisory T6** | Ignore file (`.gitignore`, `.cursorignore`, `.geminiignore`, `.aiderignore`, `.clineignore` [deprecating], `.rooignore`, `.kiroignore`) | Accidental indexing, @-mention inclusion, search noise | `cat`, any subprocess, any MCP server; vendors say so verbatim (Cursor / Grok Build: Agents Window terminal and MCP "cannot block access", and Terminal UI ignores `.cursorignore` entirely; Cline: "not a security or access-control boundary") |
+| **Advisory T7** | Instruction file (`AGENTS.md`, `CLAUDE.md`, rules, "block instructions" for a classifier) | Well-intentioned model error, somewhat | Anything adversarial; competes with injected instructions; dropped under context pressure. Never the answer to "what stops this?" for a Critical finding |
 
 Two harms need separate controls:
 
@@ -25,18 +26,18 @@ An agent with read access to private files, exposure to untrusted content (repo 
 
 ## Harness capability matrix
 
-Which tiers each harness can reach at all, and whether a repo file can carry the policy. ✅ documented and enforceable · ⚠️ partial or weak · ❌ absent. Details and gotchas live in the per-harness reference.
+As of 2026-12-18, ✅ indicates support, ⚠️ partial coverage and ❌ no documented support. Check the per-harness references for versions and sources, including [Gemini CLI](gemini-cli.md), [Antigravity CLI](antigravity-cli.md), and [CI and cloud agents](ci-and-cloud.md).
 
-| Capability | Claude Code | Codex CLI | OpenCode | Gemini CLI | Cursor | Copilot CLI | Aider | Cline | Roo | Amp | Kiro |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Repo-committable policy | ✅ `.claude/settings.json` (some keys user/managed-only) | ⚠️ user config; profiles not repo-scoped | ✅ `opencode.json` | ❌ workspace policies inert; `.gemini/settings.json` partial | ✅ `.cursor/cli.json`, `permissions.json`, `sandbox.json` | ✅ `.github/copilot/settings.json` | ⚠️ `.aider.conf.yml` (no perms) | ❌ | ❌ | ❌ | ❌ |
-| Deny reads of secret paths (T4) | ✅ `Read(...)` | ✅ permission profile only; `sandbox_mode` grants all reads | ✅ `permission.read` (read tool only) | ✅ policy `deny` (user/admin tier) | ✅ `Read(...)` in `cli.json` | ⚠️ `--deny-tool` / saved approvals | ❌ | ❌ | ⚠️ `.rooignore` | ✅ `reject` | ✅ `fs_read` deny |
-| Deny precedence | ✅ deny first | ✅ | ❌ **last match wins** | ✅ priority | ✅ (CLI) | ✅ | n/a | n/a | n/a | ✅ | ✅ |
-| OS sandbox (T1) | ✅ macOS/Linux/WSL2, **not native Windows** | ✅ Seatbelt/bwrap; Windows Sandbox | ❌ | ✅ seatbelt/docker | ✅ but `~/.ssh` readable | ✅ MXC | ❌ | ❌ | ❌ | ✅ e2b | ⚠️ |
-| Egress allowlist (T2) | ✅ `sandbox.network` | ✅ `network_proxy` | ⚠️ `webfetch` perm only | ✅ `sandboxNetworkAccess` | ✅ `networkPolicy` + SSRF blocks | ✅ `allowedUrls`/`deniedUrls` | ❌ | ❌ | ❌ | ❓ | ⚠️ |
-| Credential scrub (T3) | ✅ `sandbox.credentials`, env scrub | ✅ `shell_environment_policy` (off by default) | ❌ | ✅ redaction (off by default) | ⚠️ cloud only | ❓ | ❌ | ❌ | ❌ | ✅ redaction | ❌ |
-| Hooks (T5) | ✅ | ✅ | ⚠️ plugins | ✅ | ❌ | ✅ reads `.claude` hooks | ❌ | ❌ | ❌ | ⚠️ delegate | ✅ |
-| Kill switch for yolo | ✅ `disableBypassPermissionsMode` | ✅ `requirements.toml` | ❌ | ✅ `disableYoloMode` + admin | ❌ | ✅ `disableBypassPermissionsMode` | ❌ | ❌ | ❌ | ❓ | ⚠️ |
+| Capability | Claude Code | Codex CLI | OpenCode | Enterprise Gemini CLI | Antigravity CLI (`agy`) | Cursor (Grok Build) | Copilot CLI | Aider | Cline | Roo (archived) | Amp | Kiro |
+|---|---|---|---| --- | --- |---|---|---|---|---|---|---|
+| Repo-committable policy | ✅ `.claude/settings.json` (some keys user/managed-only) | ⚠️ `.codex/config.toml` (trusted repos can loosen profiles) | ✅ `opencode.json(c)` (user/managed `policies` outrank repo) | ⚠️ `.gemini/settings.json` partial, workspace policies inert | ⚠️ trusted `.agents/hooks.json`, permission settings user-only | ✅ `sandbox.json`, hooks (`cli.json` legacy CLI only) | ⚠️ `.github/copilot/settings.json` (deny-lists/hooks only; `sandbox`/`permissions` ignored) | ⚠️ `.aider.conf.yml` + `.env` (no perms) | ⚠️ `.cline/hooks/` only | ❌ (archived) | ⚠️ `.amp/settings.json` (security keys ignored), `.amp/plugins/` | ⚠️ `.kiro/agents/` permissions + `.kiro/settings/cli.json`; `sandbox.json` tightens only |
+| Deny secret reads (T4 unless noted) | ✅ `Read(...)`, `blockReadsOutsideWorkingDirectories` | ✅ T1 permission profile only (`sandbox_mode` grants all reads) | ✅ `permissions` `read` + `policies` `tool.use` (`*.env`, no `**/`) | ✅ user/admin policy `deny` | ✅ `permissions.deny` on `read_file` also blocks writes | ✅ T1 sandbox `readBoundary` (legacy `cli.json` `Read(...)`) | ⚠️ managed `permissions.deny` / `--deny-tool` | ❌ | ❌ | ❌ `.rooignore` is T6 | ⚠️ plugin `tool.call` only | ✅ `fs_read` deny (`**/`) |
+| Deny precedence | ✅ deny first (unguarded mods can override on unmanaged hosts) | ✅ specific/deny wins | ❌ **last match wins** (`policies` reverse-precedence floor) | ⚠️ highest priority wins | ✅ deny > ask > allow | ✅ (legacy CLI) | ✅ deny wins | n/a | n/a | n/a | n/a (plugin code decides) | ✅ deny > ask > allow > evaluate |
+| OS sandbox (T1) | ✅ macOS/Linux/WSL2, **not native Windows** (vendor: not a security boundary) | ✅ Seatbelt/bwrap; Windows `mxc`/`elevated` (`unelevated` no read-deny) | ❌ | ✅ Docker/runsc/Seatbelt | ✅ Seatbelt/Linux namespaces/AppContainer (Windows 11 24H2+ with Aug 2026 update) | ✅ sandbox (blocks `~/.ssh`, `.env` via `readBoundary`) | ✅ local sandbox (user/managed, off by default) | ❌ | ❌ | ❌ | ⚠️ orbs only (e2b / self-hosted); local CLI none | ✅ local sandbox (off by default) |
+| Egress allowlist (T2) | ✅ `sandbox.network` | ✅ `network_proxy` | ⚠️ `webfetch` perm only | ✅ `sandboxNetworkAccess: false` (check profile) | ✅ sandbox defaults offline, `read_url` allows domains | ⚠️ `sandbox.json` network (built-in defaults unless "sandbox.json Only") | ✅ managed `limitTo`, sandbox `allowedHosts`, cloud firewall | ❌ | ❌ | ❌ | ❌ | ✅ `networkAccess` + `sandbox_network` (sandbox on) |
+| Credential scrub (T3) | ✅ `sandbox.credentials`, hidden list (2.1.341+), env scrub | ✅ `shell_environment_policy` (off by default) | ❌ | ✅ child env redaction (off by default, strict in GitHub Actions) | ❌ no documented scrub | ⚠️ cloud only | ✅ `sandbox.credentials`, `auth.git`/`.gh` | ❌ | ❌ | ❌ | ✅ redaction + orb mask | ❌ |
+| Hooks (T5) | ✅ (`onFailure: "block"`) | ✅ (`onFailure = "block"`) | ⚠️ plugins (repo `.opencode/plugins/` = RCE unless blocked by `plugin.use`) | ✅ `BeforeTool` | ✅ `hooks.json` only, ignored in `settings.json` | ✅ (`failClosed: true`) | ✅ (`policy.d` survives `disableAllHooks`) | ❌ | ⚠️ `PreToolUse` hooks (off in `--yolo`) | ❌ | ✅ plugin `tool.call` (not server-side tools) | ✅ |
+| Kill switch for yolo | ✅ `disableBypassPermissionsMode`, `disableAutoMode` | ✅ `requirements.toml` | ⚠️ user/managed `policies` (no `--auto` kill switch) | ✅ `security.disableYoloMode` + admin | ✅ org preset ceiling (Request Review or Auto) | ⚠️ MDM `/etc/grok/requirements.toml` | ✅ `disableBypassPermissionsMode` (user/managed only) | ❌ | ❌ | ❌ | ⚠️ no approval by default; managed `amp.tools.disable` | ✅ `managed-settings.json` deny/ask + org `sandbox.required` |
 
 ## What an ask-gate must cover
 
@@ -84,8 +85,8 @@ Translate into the harness's syntax (see the per-harness reference for anchoring
 
 # Other agents' credentials and transcripts
 ~/.claude/.credentials.json  ~/.claude.json  ~/.claude/history.jsonl  ~/.claude/projects/**
-~/.codex/auth.json  ~/.codex/sessions/**  ~/.gemini/oauth_creds.json  ~/.cursor/**
-~/.config/opencode/**  ~/.aider*
+~/.codex/auth.json  ~/.codex/sessions/**  ~/.gemini/oauth_creds.json  ~/.gemini/antigravity-cli/**  ~/.cursor/**
+~/.config/opencode/**  ~/.local/share/opencode/**  ~/.local/state/opencode/**  ~/.aider*
 
 # Browser profiles
 ~/.config/google-chrome/**  ~/.config/chromium/**  ~/.mozilla/**
