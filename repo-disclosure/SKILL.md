@@ -4,7 +4,7 @@ description: Decide whether a repository may be disclosed to an AI provider that
 disable-model-invocation: true
 license: MIT
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
   repo-disclosure.audience: developers
   repo-disclosure.purpose: ai-data-safety
 ---
@@ -26,7 +26,7 @@ Establish before deciding:
 - the scope: repository, worktree, or directory
 - the assessing agent: run the assessment with a provider already approved for the repository; the provider under evaluation must never be the one reading the files; this binds every model that reads a file during the run, including any worker chosen under Scale and delegation
 
-Terms differ across tiers and endpoints of the same provider (consumer vs API vs enterprise, free vs paid, opt-out settings, zero-data-retention agreements); assess the exact tier and account in use, not the provider's headline policy. Unknown terms are assessed as retention-and-training, with that assumption stated.
+Terms differ across tiers and endpoints of the same provider (consumer vs API vs enterprise, free vs paid, opt-out settings, zero-data-retention agreements); ask the exact plan/tier and check the provider's current data-use page when online rather than relying on memory or the headline policy. Unknown terms are assessed as retention-and-training, with that assumption stated.
 
 Done when target, access mode, scope, and the separation of assessing agent from assessed provider are each known or explicitly assumed.
 
@@ -36,7 +36,7 @@ Steps 2 to 5 read the repository. That fills the assessing session's context and
 
 ### Size the job
 
-Run the sizing commands in `references/subagent-briefs.md`: tracked file count, worktree bytes excluding `.git` and dependency caches, commit count, ten largest directories. Estimate tokens as text bytes divided by four. The history pass grows with commit count and diff size, so estimate that one from `git log -p` bytes, and cap or sample it above 200k tokens. Show the user the counts, the estimate per pass, and this statement: workers return citations (kind, location, class), never values, so no secret and no personal record enters the report or this session.
+Run the sizing commands in `references/subagent-briefs.md`: tracked file count, worktree bytes excluding `.git` and dependency caches, commit count, ten largest directories. Estimate tokens as text bytes divided by four. The history pass grows with commit count and diff size, so estimate that one from `git log -p` bytes, and cap or sample it above 200k tokens. Below roughly 50k tokens total, skip the per-pass breakdown and show a one-line summary. In every case, show the user the counts and this statement before reading any file: workers return citations (kind, location, class), never values, so no secret and no personal record enters the report or this session.
 
 Done when the user has seen the sizing figures and the estimate before any repository file is read.
 
@@ -46,22 +46,25 @@ Every model that reads a file is an assessing agent and must belong to the appro
 
 | Role | Default | Override when |
 | :-- | :-- | :-- |
-| Reading and scanning workers (passes 2 to 5) | The approved provider's cheapest current fast model at low effort. Anthropic: `claude-haiku-4-5` (Claude Code Agent tool: `model: "haiku"`). OpenAI: `gpt-5.6-luna`. Google: the session's default model. | Dense domain language a small model misclassifies, as in legal, medical, finance, or security research. Raise to the mid tier, `claude-sonnet-5` / `model: "sonnet"`. |
-| Verdict and report (steps 1, 6, 7, 8) | The session's main model. Anthropic: `claude-opus-5`. OpenAI: `gpt-5.6`. Google: the session's default model. | Keep it. The verdict is one serious finding, not a score; a missed finding is the whole failure. |
+| Inventory, restricted-data and history workers (passes 2, 3, 5) | The approved provider's cheapest current fast model at its default effort; low effort for pass 2 only. Anthropic: `claude-haiku-5-5` (Claude Code Agent tool: `model: "haiku"`, `effort: "low"` for pass 2). OpenAI: `gpt-6-luna`. Google: `gemini-4-hydrogen`. | Dense domain language a small model misclassifies, as in legal, medical, finance, or security research. Raise to the mid tier: `claude-sonnet-5-5` (`model: "sonnet"`), `gpt-6.2-sol`, or `gemini-4-neon`. |
+| Confidentiality worker (pass 4) | The approved provider's mid tier at its default effort. Anthropic: `claude-sonnet-5-5` (`model: "sonnet"`). OpenAI: `gpt-6.2-sol`. Google: `gemini-4-neon`. | The user picks the cheapest tier to save cost. Run it at high effort, record it in `Read by:`, and cap Confidence at Medium. |
+| Verdict and report (steps 1, 6, 7, 8) | The session's main model. Anthropic: `claude-opus-5-5` (or `claude-fable-5-2`). OpenAI: `gpt-6.3-astra`. Google: `gemini-4-carbon`. | Keep it. The verdict is one serious finding, not a score; a missed finding is the whole failure. |
 
 Model ids move faster than this skill. The names above are examples of each tier, current at this version; when one is unavailable, name the provider's current equivalent tier rather than substituting another provider.
+
+When this session itself runs on the provider's cheapest tier, say so with the table and recommend a larger session model for steps 1, 6, 7 and 8. If the user continues, record it in `Read by:` and cap Confidence at Medium.
 
 Done when both roles have a named model from the approved provider, or the user has accepted the defaults.
 
 ### Dispatch or run inline
 
-Delegation saves this session's context. It does not narrow reach. A subagent inherits the parent's sandbox and permissions and reads exactly what this session can read, so treat it as a cost control; step 7 still decides boundaries.
+Delegation saves context; it does not narrow reach (workers inherit this session's sandbox and permissions; step 7 decides boundaries).
 
-Claude Code and OpenCode have in-session subagents with per-call model selection; every other harness runs the inline fallback on the session's own model. `references/subagent-briefs.md` carries the dispatch shape and model syntax for each, the fallback recipe, and the briefs themselves.
+Use `references/subagent-briefs.md` for per-harness dispatch shapes, model syntax, worker briefs, and the inline fallback (Claude Code, Codex CLI, and Antigravity CLI support per-call model selection; OpenCode, Gemini CLI, Copilot CLI, Cline CLI, Amp, and Kiro use agent/plugin files; others run inline).
 
-Where subagents exist, dispatch one worker per pass, pasting the brief for that pass, the findings schema, and the data classes into its prompt, since a worker cannot load this skill. Each worker returns citations and nothing else. Hold the lists in this session.
+Where subagents exist, paste the pass brief, findings schema, and data classes into each worker prompt (workers cannot load this skill). Hold the citation-only lists here, then check each worker's `coverage` entry against assigned paths; re-dispatch any gap once on the next tier up (and do the same if pass 4 returns nothing for a non-public area). Record any remaining gap in `Unknowns` and lower Confidence.
 
-Without subagents, run the inline fallback. Scanners and listings come first and narrow the reading, then sample what is left, largest directories first. Say in the report which paths you read and which you sampled, and lower Confidence accordingly.
+Without subagents, run the inline fallback from `references/subagent-briefs.md`, state read vs sampled paths in the report, and lower Confidence accordingly.
 
 Done when each of passes 2 to 5 is assigned to a worker or to the inline fallback, and the user has confirmed the plan.
 
@@ -78,7 +81,7 @@ Classify each finding with the most restrictive class that applies: `RESTRICTED`
 
 Return exactly one overall verdict: the first rule that matches. One serious finding decides it; there is no score.
 
-1. Restricted material is in reach → **DO NOT USE**.
+1. Restricted material not yet public is in reach → **DO NOT USE**. (In an already-public repository, a live secret that only exists in already-published history on origin requires immediate **rotation**—recorded as a Critical action—rather than treating withholding from one provider as remediation; any unpushed, local, or private-repo restricted material still yields **DO NOT USE**.)
 2. Confidential material is in reach and this provider/use is known to be prohibited or unpermitted → **DO NOT USE**.
 3. Non-public material is in reach and its ownership, policy, NDA, client, licensing, or disclosure authority is unresolved → **REQUIRES POLICY/OWNER APPROVAL** (blocking until resolved).
 4. Unsafe material exists but an enforceable boundary keeps it out of reach → **SAFE WITH EXCLUSIONS**.
@@ -199,6 +202,8 @@ Done when the overall, static, and agentic verdicts are consistent with the find
 ```
 
 Worker citations carry class and location (schema in `references/subagent-briefs.md`); carry both through and add why it matters and the required action here.
+
+Before showing the report, pass it through `gitleaks stdin --redact --no-banner`. A hit means a value reached the text: remove it, and note in `Unknowns` that a worker quoted one.
 
 Recommendation examples:
 

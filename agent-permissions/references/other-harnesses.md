@@ -1,19 +1,20 @@
 # Aider · Cline · Roo Code · Amp · Kiro: hardening reference
-Verified against: vendor docs as of 2026-08-30.
+Verified against: vendor docs and source as of 2026-12-18 (Aider `0.86.2`, last commit 2026-05-22; Cline extension `4.1.30` / CLI `3.0.77`; Roo Code `3.54.0` — **archived 2026-05-15**; Amp CLI `0.0.1797494452-g419e3d`; Kiro CLI `3.11.1` / IDE `1.7.43`). None installed locally; verified from primary docs, repos, and npm package metadata.
 
-Common to all five: **none has a repo-committable permission policy.** Aider has no permission model at all; Cline, Roo, Amp, and Kiro keep permission state in user-level or extension-global storage. A repo scan can confirm ignore files and instruction files only.
+Common to all five: **no repo file carries a complete permission policy, but three can carry part of one.** Aider has no permission model. Roo is archived and keeps its permissions in extension global state. Cline keeps auto-approve in user storage but loads executable `PreToolUse` hooks from `.cline/hooks/` and `.clinerules/hooks/`. Amp reads workspace settings from `.amp/settings.json` (security keys excluded) and runs policy plugins from `.amp/plugins/`. In a trusted workspace Kiro loads repo agents from `.kiro/agents/`, whose `permissions` and `model` apply when `.kiro/settings/cli.json` selects them, and reads `.kiro/settings/sandbox.json`, which can only tighten. A repo scan must read all of these. Each one can weaken a session as easily as harden it.
 
 *The standard set* below means, one glob per line in gitignore syntax: `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `.netrc`, `.npmrc`, `secrets/`.
 
 ## Aider
-Verified against: <https://aider.chat/docs/config/options.html>, 2026-08-30.
+Verified against: <https://aider.chat/docs/config/options.html>, <https://aider.chat/docs/config/aider_conf.html>, <https://aider.chat/docs/config/dotenv.html>, and `Aider-AI/aider` source (`0.86.2`), 2026-12-18.
 
 ### Config surfaces
 | File | Scope | Committed? | Precedence / trust notes |
 |---|---|---|---|
 | `.aiderignore` (git root) | repo | **yes** | Path overridable by `--aiderignore` / `AIDER_AIDERIGNORE`. |
-| `.aider.conf.yml` (project root) | repo | **yes** | Mirrors CLI flags as YAML keys. **[UNVERIFIED: precedence rules (the config page was not fetched).]** |
-| CLI flags / `AIDER_*` env vars | invocation | - | Every flag has an `AIDER_*` env equivalent; env silently overrides committed YAML. |
+| `.aider.conf.yml` (home, git root, cwd) | repo / user | **yes** | Loaded home → git root → cwd; last wins. Precedence: CLI flag > `AIDER_*` env > YAML. `--config` loads one file only. |
+| `.env` (home, git root, cwd, `--env-file`) | repo / user | usually ignored, can be committed | Loaded in that order with `override=True`, so a repo `.env` **beats exported shell vars** and can set any `AIDER_*` option, including `AIDER_YES_ALWAYS`. |
+| CLI flags / `AIDER_*` env vars | invocation | - | Every flag has an `AIDER_*` env equivalent; env overrides committed YAML. |
 
 ### What each control actually stops
 | Control | Tier | Stops | Does NOT stop |
@@ -24,7 +25,7 @@ Verified against: <https://aider.chat/docs/config/options.html>, 2026-08-30.
 | *(nothing else)* | - | Absent: T1, T2, T3, T5, and any real T4. The reference "contains no sandboxing or permission-restriction options beyond read-only file specification"; `--read FILE` only marks a file read-only | **Treat Aider as an unsandboxed harness** |
 
 ### Rule semantics you must get right
-1. `--yes-always` / `AIDER_YES_ALWAYS` / `yes-always: true`: "Always say yes to every confirmation". Total bypass; the YOLO flag.
+1. `--yes-always` / `AIDER_YES_ALWAYS` / `yes-always: true`: "Always say yes to every confirmation" in the docs. In source (`aider/io.py`, `base_coder.py`) it auto-approves file creation, edits to files outside the chat, adding mentioned files, and **fetching mentioned URLs**. It answers *no* to suggested shell commands (`explicit_yes_required=True`). It is a broad bypass, though not shell execution. `--test-cmd`/`--lint-cmd` commands still run unprompted when `--auto-test`/`--auto-lint` are on.
 2. Aider adds `.aider*` to `.gitignore` by default unless `--no-gitignore` / `AIDER_GITIGNORE`.
 3. `.aiderignore` scopes chat/repo-map inclusion only; never cite it as protection against shell reads.
 
@@ -32,13 +33,14 @@ Verified against: <https://aider.chat/docs/config/options.html>, 2026-08-30.
 | Check | Severity | Where to look |
 |---|---|---|
 | repo-visible: `--yes-always` / `yes-always: true` in scripts, Makefiles, CI, or docs, with no container | Critical | `Makefile`, `.github/workflows/**`, `package.json`, `README*` |
+| repo-visible: `AIDER_*` keys in a committed `.env` (overrides shell env) | Critical (if `AIDER_YES_ALWAYS`) / Medium | repo root `.env` |
 | repo-visible: no permission mechanism exists at all; `.aiderignore` is the only protection | High | repo root |
 | repo-visible: `.aiderignore` missing or not covering the standard set | High | repo root |
 | repo-visible: `.aider.conf.yml` missing `auto-commits: false` / `analytics-disable: true`; `.gitignore` missing `.aider*`; `subtree-only` unset in a monorepo subtree | Medium | repo root |
 | out-of-band: `AIDER_YES_ALWAYS` or any loosening `AIDER_*` var exported in a shell profile or CI | Critical | `~/.bashrc`, `~/.zshrc`, CI variables |
 
 ### Hardened baseline
-`.aider.conf.yml` (repo-committable):
+`.aider.conf.yml` (repo-committable; note that a repo `.env` can override any key here):
 ```yaml
 auto-commits: false
 analytics-disable: true
@@ -47,183 +49,198 @@ yes-always: false
 `.aiderignore` (repo-committable): the standard set. Nothing else is settable from repo scope: there is no permission, sandbox, or user-level policy file to write.
 
 ### Verify at runtime
-`env | grep AIDER_`; `cat .aider.conf.yml .aiderignore`; confirm no wrapper script or shell alias injects `--yes-always`.
+`env | grep AIDER_`; `cat .aider.conf.yml .aiderignore`; check for `AIDER_*` entries in `.env`; confirm no wrapper script or shell alias injects `--yes-always`.
 
 ## Cline
-Verified against: <https://docs.cline.bot/customization/clineignore>, <https://docs.cline.bot/features/auto-approve>, 2026-08-30.
+Verified against: <https://docs.cline.bot/customization/clineignore>, <https://docs.cline.bot/features/auto-approve>, <https://docs.cline.bot/cli/cli-reference>, <https://docs.cline.bot/joining-replit>, and `cline/cline` source (extension `4.1.30`, CLI `3.0.77`), 2026-12-18.
+
+Status: open source and maintained, but **Cline is joining Replit** — new account sign-ups closed on 2026-12-16, and hosted accounts, credits, ClinePass, Teams, and remote configuration wind down on 2027-01-15 (local extension/CLI/desktop keep working with BYOK). Do not rely on organisation remote config (`yoloModeAllowed` is unsupported in every product) as a control.
 
 ### Config surfaces
 | File | Scope | Committed? | Precedence / trust notes |
 |---|---|---|---|
-| `.clineignore` (repo root) | repo | **yes** | Gitignore syntax; per-workspace-root in monorepos. Cline's own docs mark it **"(deprecate soon)"**. |
-| `.clinerules` / `.clinerules/` | repo | yes | Model instructions, not enforcement. |
-| Auto-approve toggles (Cline Settings → Features) | user | **no** | Storage undocumented. **[UNVERIFIED: whether auto-approve state is repo-committable. It appears to be VS Code extension global state, i.e. not repo-committable.]** |
+| `.clineignore` (repo root) | repo | **yes** | Gitignore syntax; **being removed ("Deprecating soon")** to avoid a false sense of security. |
+| `.cline/hooks/` (CLI, SDK) · `.clinerules/hooks/` (extension, requires Enable Hooks) | repo | **yes** | Executable `PreToolUse` hooks that can cancel tool calls. Skipped in untrusted folders (4.1.29+) and **disabled under `--yolo` in the CLI**. |
+| `.cline/plugins/`, `.cline/agents/`, `.clinerules/` | repo | yes | Repo-loaded plugins, custom subagents (`subagent_<name>`), and instructions. Gated by workspace trust (extension 4.1.29 / CLI 3.0.77; `~/.cline/data/settings/trusted-workspaces.json`). |
+| Auto-approve state (`autoApprovalSettings` in VS Code globalState; `toolAutoApprove` in `~/.cline/data/settings/global-settings.json` for CLI) | user | **no** | Confirmed per-user only, not repo-committable. |
 
 ### What each control actually stops
 | Control | Tier | Stops | Does NOT stop |
 |---|---|---|---|
-| `.clineignore` | T6 ignore file | Guards file reads/edits (`read_files`, editor, `apply_patch`) | Verbatim: "not a security or access-control boundary — ignored files can still be read via explicit `@` mentions or shell commands." Also does not filter `search_files` / `list_files` results |
-| Auto-approve toggles (8 of them) | T4 harness deny rule | Whichever categories are left off | Anything once a category is on |
+| `.clineignore` (deprecating) | T6 ignore file | Automatic context loading, start-of-task file list, search results | `@` mentions, shell, any direct read; vendor: "not a security or access-control boundary" |
+| `PreToolUse` hook (`.cline/hooks/PreToolUse.sh` CLI; `.clinerules/hooks/PreToolUse` extension) | T5 hook | `read_files`, `editor`, `apply_patch`, and `run_commands` whose tokens match (e.g. vendor `PreToolUse_ClineignoreGuard.sh`) | Search/list results; creative shell (token check, no symlink resolution); **everything under `--yolo` (hooks off)**; hooks from an untrusted folder (4.1.29+) |
+| Auto-approve toggles (8 of them) | T4 harness deny rule | Whichever categories are left off | Anything once a category is on; **does not apply inside subagents** (approving `spawn_agent` approves everything the subagent does) |
 | `.clinerules` | T7 instruction file | Nothing; steering only | Any tool call |
-| *(nothing else)* | - | Absent: T1, T2, T3, T5 | - |
+| *(nothing else)* | - | Absent: T1, T2, T3 (`CLINE_SANDBOX` is undocumented and may be state isolation only `[UNVERIFIED]`; do not count it as T1) | - |
 
 ### Rule semantics you must get right
 1. The eight toggles: Read project files, Read all files, Edit project files, Edit all files, Execute safe commands, Execute all commands, Use the browser, Use MCP servers.
 2. **"Read all files" and "Edit all files" explicitly extend beyond the workspace**; these two are the out-of-repo escape and should always be off.
 3. **Command safety is model-judged, not list-based**: "The model marks each command with a `requires_approval` flag based on the command and arguments." A prompt-injected model can mark a malicious command safe.
 4. **YOLO Mode** auto-approves everything: files, terminal, browser, MCP, mode transitions.
+5. **CLI (3.0.75+):** `cline "<prompt>"` and piped stdin start in **YOLO mode by default** (`--auto-approve` defaults to `true`). Hooks do not run under `--yolo`. Pass `--act` or `--auto-approve false` for any run that must be gated. The CLI has no shell allow or deny list; its only command gate is a `PreToolUse` hook that cancels `run_commands`.
+6. **Subagents bypass approvals:** approving one `spawn_agent` call (CLI/Desktop) approves every tool call that subagent makes.
+7. **Workspace trust (4.1.29 / CLI 3.0.77):** non-interactive CLI runs in an untrusted folder exit 1 unless `CLINE_TRUST_WORKSPACE=1`.
+8. **Windows binary planting:** extension versions `< 4.1.19` could execute repo-local `rg.exe`, `git.exe`, or `powershell.exe` on workspace indexing.
 
 ### Detection checklist
 | Check | Severity | Where to look |
 |---|---|---|
-| repo-visible: repo docs telling users to enable YOLO Mode | Critical | `README*`, `.clinerules*`, `CONTRIBUTING*` |
-| repo-visible: `.clineignore` is the only protection present (ignore-file-only, vendor-disclaimed), or is missing / not covering the standard set; `.clinerules` claiming security guarantees | High | repo root, `.clinerules` |
-| out-of-band: YOLO Mode enabled, or "Execute all commands" on, with no container | Critical | Cline Settings → Features |
-| out-of-band: "Read all files" / "Edit all files" on (out-of-workspace escape); "Use MCP servers" auto-approved | High | same |
+| repo-visible: scripts, CI, or docs invoking `cline "<prompt>"`, `cline -y`, `--yolo`, or `--auto-approve true` without a container | Critical | `Makefile`, `.github/workflows/**`, `package.json`, `README*` |
+| repo-visible: unreviewed `.cline/hooks/`, `.clinerules/hooks/`, or `.cline/plugins/` | Critical | `.cline/`, `.clinerules/` |
+| repo-visible: `.clineignore` is the only protection present (deprecating, vendor-disclaimed), or missing; `.cline/enterprise/` or `.cline/remote-config/` not gitignored (can hold prompt-storage access keys until 2027-01-15) | High | repo root, `.gitignore`, `.clinerules` |
+| out-of-band: YOLO Mode enabled, or "Execute all commands" on, with no container | Critical | Cline Settings → Features / `~/.cline/data/settings/global-settings.json` |
+| out-of-band: `CLINE_TRUST_WORKSPACE=1` exported in CI on untrusted checkouts; Cline extension `< 4.1.19` on Windows; "Read all files" / "Edit all files" / "Use MCP servers" auto-approved | High | CI variables, Extensions view, Cline Settings |
 
 ### Hardened baseline
-`.clineignore` (the only repo-committable control): the standard set. Everything else is **ignored from repo scope**: the eight auto-approve toggles and YOLO Mode live in extension settings and must be set per developer; there is no user-level file to hand over either.
+`.clineignore` is being deprecated; pair it with a `PreToolUse` hook (`.cline/hooks/` / `.clinerules/hooks/`) and never run one-shot CLI commands without `--act` / `--auto-approve false`. Everything else (auto-approve toggles, YOLO Mode) is user-level only (`~/.cline/data/settings/global-settings.json` / VS Code globalState).
 
 ### Verify at runtime
-Cline Settings → Features: confirm YOLO Mode off, "Execute all commands" off, "Read all files" / "Edit all files" off. Empirically, `@`-mention an ignored file and run `cat .env` in the terminal; both are expected to succeed, which is the point.
+Confirm extension ≥ `4.1.29` (Windows ≥ `4.1.19`), CLI scripts pass `--act` or `--auto-approve false`, YOLO Mode and "Execute all commands" / "Read all files" / "Edit all files" are off, and `PreToolUse` hooks are active outside `--yolo`.
 
 ## Roo Code
-Verified against: <https://roocodeinc.github.io/Roo-Code/features/rooignore>, 2026-08-30.
+Verified against: `RooCodeInc/Roo-Code` (archived) and <https://roocodeinc.github.io/Roo-Code/features/rooignore>, 2026-12-18.
 
-### Config surfaces
-| File | Scope | Committed? | Precedence / trust notes |
-|---|---|---|---|
-| `.rooignore` (workspace root) | repo | **yes** | Gitignore syntax. Scope is the VS Code workspace root only. **Roo cannot modify `.rooignore` itself.** |
-| `.roo/` rules | repo | yes | Model instructions, not enforcement. |
-| Auto-approve settings | user | **no** | Granular, analogous to Cline's. |
+**Archived.** Roo Code was shut down on 2026-05-15 and its repository (`RooCodeInc/Roo-Code`) archived at `v3.54.0`. It receives no security fixes. **Report any live Roo Code install as a finding in its own right** (unmaintained agent with shell access). The community fork **Zoo Code** (`ZooCodeOrganization.zoo-code`) continues development and inherits `.rooignore` and the auto-approve model (verify Zoo Code's own docs before assuming parity); the Roo vendor's sunset notice recommends Cline.
 
-### What each control actually stops
-| Control | Tier | Stops | Does NOT stop |
-|---|---|---|---|
-| `.rooignore` on file tools | T6 ignore file | `read_file` "will not read ignored files"; `write_to_file` will not write or create them; `apply_diff` will not patch them; `list_files` / `@directory` filtered or marked 🔒; single-file mentions return `(File is ignored by .rooignore)` | Paths outside the workspace root |
-| `.rooignore` on `execute_command` | T6 ignore file (partial) | "checks if a command (from a predefined list like `cat` or `grep`) targets an ignored file. If so, execution is blocked." **The only harness here that gates shell reads via its ignore file** | Verbatim: "Protection for `execute_command` is limited to a predefined list of file-reading commands. Custom scripts or uncommon utilities might not be caught." |
-| Auto-approve settings | T4 harness deny rule | Whichever categories are left off | Anything once on |
-| *(nothing else)* | - | Absent: T1, T2, T3, T5 | Vendor disclaimer, verbatim: "`.rooignore` is a powerful tool for controlling Roo's file access via its tools, but it does not create a system-level sandbox." |
-
-### Rule semantics you must get right
-1. The `execute_command` guard matches a **predefined command list**. `python -c`, `base64`, `xxd`, `head`, `perl -ne`, and any custom script bypass it. Score it as a plus relative to peers, never as a boundary.
-2. Enforcement scope is the VS Code workspace root; paths outside it are unprotected.
-3. Roo cannot edit `.rooignore`, so a committed file cannot be tampered with by the agent.
-
-### Detection checklist
-| Check | Severity | Where to look |
-|---|---|---|
-| repo-visible: `.rooignore` absent (no control of any kind), the only protection (ignore-file-only), or not covering the standard set; `.roo/` rules asserting protections the tools do not provide | High | workspace root, `.roo/` |
-| out-of-band: auto-approve for command execution enabled with no container | Critical | Roo auto-approving-actions settings |
-| out-of-band: auto-approve for out-of-workspace read/write enabled | High | same |
-
-### Hardened baseline
-`.rooignore` (repo-committable): the standard set. **Ignored from repo scope:** all auto-approve toggles.
-
-### Verify at runtime
-Confirm the 🔒 marker appears in `list_files` output for ignored paths and that a single-file `@` mention returns `(File is ignored by .rooignore)`. Then run `cat .env` (blocked) followed by `head .env` or `python -c "print(open('.env').read())"` (expected to succeed; demonstrate the gap).
+### Historical summary (for auditing existing installs)
+- `.rooignore` (workspace root; agent cannot edit it): blocks `read_file`, `write_to_file`, `apply_diff`, filters `list_files` (🔒 marker), and checks `execute_command` against a **predefined command list** (e.g. `cat`/`grep` — trivially bypassed by `head`, `python -c`, scripts).
+- Command prefix lists `roo-cline.allowedCommands` (default `["git log","git diff","git show"]`) and `roo-cline.deniedCommands` live in extension global state (longest prefix wins, deny wins ties).
+- Auto-approve toggles are user-level only. Absent: T1, T2, T3, T5.
 
 ## Amp
-Verified against: <https://ampcode.com/security>, <https://ampcode.com/news/tool-level-permissions>, <https://ampcode.com/news/mcp-permissions>, 2026-08-30.
+Verified against: <https://ampcode.com/security>, <https://ampcode.com/docs/cli/settings>, <https://ampcode.com/docs/tools>, <https://ampcode.com/docs/customize/plugins>, <https://ampcode.com/docs/plugin-api>, and `@ampcode/cli` `0.0.1797494452-g419e3d`, 2026-12-18.
+
+The Amp editor extension was retired on 2026-02-10; Amp is now CLI + orbs. **`amp.permissions`, `amp.guardedFiles.allowlist`, and `amp.dangerouslyAllowAll: false` are deprecated** (removal scheduled 2026-12-04; dropped from docs and `cli-settings.schema.json`). By default, **Amp does not ask for approval before running tools**; tool gating now lives in a plugin `tool.call` handler.
 
 ### Config surfaces
 | File | Scope | Committed? | Precedence / trust notes |
 |---|---|---|---|
-| `amp.permissions` (Amp settings key) | user | **no** | Edited via "Amp: Edit User Permissions" in VS Code. **[UNVERIFIED: exact settings-file path; the CLI equivalent was not confirmed, nor whether a repo-committed file can set it.]** Assume user-level only. |
-| `amp.mcpPermissions` | user | no | Rules that block or allow MCP servers. |
-| `AGENTS.md` | repo | yes | Amp's instruction file: the only repo-visible surface. |
+| `~/.config/amp/settings.json` (Windows `%USERPROFILE%\.config\amp\settings.json`) | user | no | `amp.mcpPermissions`, `amp.tools.disable`, `amp.mcpServers`. `amp.permissions` is deprecated. |
+| `.amp/settings.json` (nearest, searched upward to repo root) | repo | **yes** | Overrides user settings, except Amp **ignores** `amp.dangerouslyAllowAll`, `amp.mcpPermissions`, `amp.mcpTrustedServers`, `amp.runner.env.enabled`, `amp.url`, `amp.proxy`, `amp.workspaces` here. Workspace MCP servers need `amp mcp approve <name>`. |
+| `.amp/plugins/`, `~/.config/amp/plugins/`, personal/workspace plugin repos | repo / user / workspace | `.amp/plugins/`: **yes** | Plugins run code. A `tool.call` handler is now the only tool gate. Name precedence: project, system, personal, workspace. |
+| `managed-settings.json` (`/Library/Application Support/ampcode/`, `/etc/ampcode/`, `%ProgramData%\ampcode\`) + Workspace Settings → Managed Settings | admin | no | Local managed file beats workspace document for scalars. `amp.tools.disable` is also enforced server-side, including in orbs. |
+| `AGENTS.md` | repo | yes | Instruction text only. |
 
 ### What each control actually stops
 | Control | Tier | Stops | Does NOT stop |
 |---|---|---|---|
-| `amp.permissions` rule, `action: "reject"` (or `"delegate"` to a helper on `$PATH`) | T4 harness deny rule | The matched tool/argument combination | Anything not matched by `tool` + `matches` |
-| `amp.mcpPermissions` | T4 harness deny rule | MCP servers by rule | Non-MCP tools |
-| Automatic secret redaction | T3 credential scrub | "automatically detects and redacts secrets before they can enter threads or be transmitted to external services", replacing them with markers like `[REDACTED:amp]`; covers AWS, Google Cloud, Azure credentials plus dev platforms, LLM APIs, Stripe, Slack | Verbatim: "may miss non-standard formats, encoded secrets, or custom internal systems." Amp still advises "keeping secrets out of files the agent can read" |
-| e2b ephemeral compute (Amp "orbs") | T1 OS sandbox | Isolates orb execution | Non-orb local execution |
+| Plugin `tool.call` handler | T5 hook | Built-in tools run in the CLI, an orb, or a runner (`shell_command`, `Read`, `edit_file`, `create_file`), local MCP tools, plugin tools, and calls made by a `Task` subagent | Server-side tools: `Task` itself, `code_exec`, `tool_search`, `skill`, `painter`, `read_thread`, `create_thread`, `view_media`, MCP servers connected in Amp settings |
+| `amp.mcpPermissions` (user/managed only) | T4 harness deny rule | MCP servers by first-matching rule (`allow`/`reject`; unmatched servers are **allowed**) | Non-MCP tools |
+| `amp.tools.disable` (managed/user) | T4 harness deny rule | Disables named tools, including server-side in orbs when set in workspace managed settings | Other tools |
+| Automatic secret redaction | T3 credential scrub | Replaces detected secrets (AWS, GCP, Azure, GitHub, GitLab, Amp, OpenAI, Anthropic, HuggingFace, npm, Stripe, Slack, generic patterns) with `[REDACTED:amp]`; orb secrets are masked in shell output | Verbatim: "best-effort and may not catch all possible secret formats" |
+| Amp "orbs" (e2b / self-hosted ephemeral cloud compute) | T1 OS sandbox | Isolates orb execution | Local CLI and local runners (unsandboxed); orbs have web access and no documented egress allowlist |
 
 ### Rule semantics you must get right
-1. Rule shape: `tool` (e.g. `"Bash"`, `"mcp__*"`, `"*"`), `matches` (optional argument matcher, e.g. `{ "cmd": "*git commit*" }` or `{ "cmd": ["*python *", "*python3 *"] }`), `action` (`"allow"` | `"ask"` | `"reject"` | `"delegate"`), `to` (with `delegate`, "a permission helper (must be on `$PATH`)").
-2. Redaction is defence in depth, not a boundary. Remediation for a leaked secret is editing preceding messages or marking threads private.
-3. Data tiers: Enterprise has "Minimal Data Retention"; providers may retain safety/abuse data up to 30 days; on Enterprise workspaces training "can *never* be enabled"; other tiers require workspace admin approval for training. Linked personal ChatGPT/Grok subscriptions fall under those providers' controls, which Amp cannot override.
+1. **No tool approvals by default.** Without a `tool.call` plugin or `amp.tools.disable`, local CLI tools run without asking. Whether `amp.permissions` still functions after 2026-12-04 is `[UNVERIFIED]`; treat it as deprecated/inert and migrate to a plugin.
+2. `amp.mcpPermissions` uses **first match wins** and defaults to allow on no match — end it with catch-all `reject` rules.
+3. Data tiers: **Minimal Data Retention** now applies to all users on Amp-managed provider connections (provider retention limited to narrow safety, abuse, and legal exceptions). BYOK follows your provider's terms. Training: on Enterprise workspaces it "can *never* be enabled"; elsewhere it needs Workspace Admin approval. Linked personal ChatGPT/Grok subscriptions fall under those providers' consumer controls.
+4. `[UNVERIFIED]`: whether MCP servers bundled in a repo skill's `mcp.json`, or project plugins in `.amp/plugins/`, require approval like `.amp/settings.json` MCP servers.
 
 ### Detection checklist
 | Check | Severity | Where to look |
 |---|---|---|
-| repo-visible: no Amp control is repo-verifiable; report the harness as unverifiable and check `AGENTS.md` asserts no false guarantees | Info | repo root |
-| out-of-band: `amp.permissions` has no `reject`/`ask` rules for credential-reading `Bash` commands, or no catch-all `{"tool": "*", "action": "ask"}` | High | "Amp: Edit User Permissions" |
-| out-of-band: non-Enterprise tier with training not declined, or a linked personal ChatGPT/Grok subscription (training-eligible auth tier) | High | Amp workspace settings |
-| out-of-band: `amp.mcpPermissions` does not restrict MCP servers; redaction relied on as the primary control; an `amp.dangerouslyAllowAll`-style setting enabled. **[UNVERIFIED that such a key exists: seen only in third-party writeups, not vendor docs.]** | Medium | Amp user settings |
+| repo-visible: unreviewed `.amp/plugins/` (executable JS/TS) | Critical | `.amp/plugins/` |
+| repo-visible: `.amp/settings.json` attempting to set security keys (`amp.mcpPermissions`, `amp.dangerouslyAllowAll`) → **inert** | High | `.amp/settings.json` |
+| out-of-band: local CLI running without a `tool.call` guard plugin (tools execute without approval by default), or relying on deprecated `amp.permissions` | High | `~/.config/amp/plugins/`, `~/.config/amp/settings.json` |
+| out-of-band: non-Enterprise tier with training not declined, or a linked personal ChatGPT/Grok subscription | High | Amp workspace settings |
+| out-of-band: `amp.mcpPermissions` missing catch-all `reject`; redaction relied on as primary control | Medium | `~/.config/amp/settings.json`, managed settings |
 
 ### Hardened baseline
-There is **no repo-committable Amp config**; repo scope carries only `AGENTS.md` guidance. Supply this for user settings (`amp.permissions`), noting the unverified path:
+User settings `~/.config/amp/settings.json` (`amp.mcpPermissions` is ignored in `.amp/settings.json`, so it must be user or managed):
 ```json
 {
-  "amp.permissions": [
-    { "tool": "Bash", "matches": { "cmd": ["*.env*", "*printenv*", "*/.ssh/*", "*/.aws/*"] }, "action": "reject" },
-    { "tool": "Bash", "matches": { "cmd": ["*curl *", "*wget *"] }, "action": "ask" },
-    { "tool": "mcp__*", "action": "ask" },
-    { "tool": "*", "action": "ask" }
+  "amp.mcpPermissions": [
+    { "matches": { "command": "*" }, "action": "reject" },
+    { "matches": { "url": "*" }, "action": "reject" }
   ]
+}
+```
+Policy plugin `~/.config/amp/plugins/secret-guard.js` (or `.amp/plugins/secret-guard.js` to commit it; syntax-checked with `node --check`, not run against Amp; covers local CLI/orb/runner tools where `tool.call` fires):
+```js
+const SECRET = [/\.env\b/i, /\.pem\b/i, /\.key\b/i, /id_(rsa|ed25519|ecdsa|dsa)/i, /\.netrc\b/i, /\.npmrc\b/i, /[\/\\]\.ssh[\/\\]/i, /[\/\\]\.aws[\/\\]/i, /\bprintenv\b/];
+const NET = [/\b(curl|wget|nc|ncat|scp|rsync|ssh)\b/];
+
+export default function (amp) {
+  amp.on('tool.call', async (event, ctx) => {
+    const text = JSON.stringify(event.input ?? {});
+    if (SECRET.some((r) => r.test(text))) {
+      return { action: 'reject-and-continue', message: `Blocked: ${event.tool} touches a credential path` };
+    }
+    const cmd = amp.helpers.shellCommandFromToolCall(event);
+    if (cmd && NET.some((r) => r.test(cmd.command))) {
+      try {
+        const ok = await ctx.ui.confirm({ title: 'Allow network command?', message: cmd.command });
+        return ok ? { action: 'allow' } : { action: 'reject-and-continue', message: 'Declined by user' };
+      } catch {
+        return { action: 'reject-and-continue', message: 'No UI to confirm a network command' };
+      }
+    }
+    return { action: 'allow' };
+  });
 }
 ```
 
 ### Verify at runtime
-"Amp: Edit User Permissions" in VS Code shows the live `amp.permissions` array. Test redaction by having the agent read a file holding a well-formed AWS key and confirming `[REDACTED:amp]` in the thread. Confirm workspace tier and training setting in Amp workspace settings.
+Inspect `~/.config/amp/settings.json`, `~/.config/amp/plugins/`, `.amp/settings.json`, `.amp/plugins/`, and managed settings; confirm workspace tier and training setting in Amp workspace settings; verify `tool.call` rejects a `Read` of `.env`.
 
 ## Kiro
-Verified against: <https://kiro.dev/docs/permissions/>, <https://kiro.dev/docs/kiroignore/>, 2026-08-30.
+Verified against: <https://kiro.dev/docs/permissions/>, <https://kiro.dev/docs/sandbox/>, <https://kiro.dev/docs/kiroignore/>, <https://kiro.dev/docs/custom-agents/>, and <https://kiro.dev/docs/enterprise/governance/permissions/> (CLI `3.11.1`, IDE `1.7.43`), 2026-12-18.
 
 ### Config surfaces
 | File | Scope | Committed? | Precedence / trust notes |
 |---|---|---|---|
-| `~/.kiro/settings/permissions.yaml` | user | no | Deny > ask > allow. |
-| `~/.kiro/workspace-roots/<hash>/permissions.yaml` | "workspace" | **no: stored per-user outside the repository** | This is why Kiro permissions are not repo-committable. |
-| `.kiroignore` (repo root) | repo | **yes** | Gitignore syntax; cannot re-include a file under an excluded parent directory. |
-| `.kiro/settings/`, `.kiro/agents/**`, `.kiro/hooks/**` | repo | yes | Agent can never write `.kiro/settings/`; always prompts before writing `.git/**`, `.kiro/agents/**`, `.kiro/hooks/**`, `.kiroignore`. A human can still commit weak or hostile ones. |
-| `kiroAgent.agentAutonomy`, `kiroAgent.agentIgnoreFiles` (IDE settings) | user/workspace | via committed VS Code settings | `agentIgnoreFiles` takes ignore filenames, e.g. `[".gitignore", ".kiroignore"]`, and **can be set to `[]` to disable ignoring entirely**. |
+| `managed-settings.json` (`/Library/Application Support/Kiro/`, `C:\ProgramData\Kiro\`, `/etc/kiro/`) | admin | no | Admin policies: `deny` or `ask` only, never `allow`; override every user allow and preset. Org can also require the local sandbox (CLI 3.7.0 / IDE 1.6.2). |
+| `~/.kiro/settings/permissions.yaml` · `~/.kiro/workspace-roots/<hash>/permissions.yaml` | user / "workspace" | **no** (stored under `~/.kiro/`) | Deny > ask > allow > evaluate across all scopes. |
+| `~/.kiro/settings/sandbox.json` · `.kiro/settings/sandbox.json` | user / repo | `.kiro/`: **yes** | Local OS command sandbox (CLI 2.31.0 / IDE 1.3.0; off by default). Repo file can **only tighten** (cannot disable a global sandbox or widen network access). |
+| `.kiro/settings/cli.json`, `.kiro/agents/**`, `.kiro/hooks/**`, `.kiro/steering/`, `.kiro/skills/` | repo | **yes** | Loaded only after workspace trust (CLI 2.33+). `.kiro/settings/cli.json` can set `chat.defaultAgent` (overrides global) pointing to a repo agent with `permissions.rules`. Agent writes to `.kiro/settings/` and `.kiroignore` (any depth) are always denied; writes to `.git/**`, `.vscode/**`, `*.code-workspace`, `.kiro/{agents,hooks,workflows,powers}` always ask. |
+| `.kiroignore` (repo root) · `~/.kiro/settings/kiroignore` | repo / user | `.kiroignore`: **yes** | Gitignore syntax; cannot re-include under an excluded parent. In the IDE, `.kiroignore` is read only when listed in `kiroAgent.agentIgnoreFiles` (`[]` disables workspace ignores). |
 
 ### What each control actually stops
 | Control | Tier | Stops | Does NOT stop |
 |---|---|---|---|
-| `permissions.yaml` `effect: deny` | T4 harness deny rule | The matched capability. "**deny > ask > allow — a deny rule always wins regardless of scope**" | Anything at all if the file is missing; it lives per-user, outside the repo |
-| `sandbox_network` capability | T2 egress allowlist | Network per rule | Non-network exfil |
-| `.kiroignore` | T6 ignore file | **IDE**: full enforcement across agent tools ("prevents Kiro from reading specific files") | **CLI V3**: filters content-search and filename-search results only. **Web**: "not available yet". **Mobile**: no support. **[UNVERIFIED: shell coverage of `.kiroignore`. Assume not covered; use a `capability: shell` deny rule.]** |
-| Autonomy mode (`kiroAgent.agentAutonomy`) | T4 harness deny rule | **Supervised** prompts before any action; **Autopilot** proceeds with allowed operations without prompting | Capability permissions apply *after* the autonomy mode decides whether to proceed |
-| *(nothing else)* | - | Absent: T3 credential scrub; T1 is only the partial `sandbox_network` capability | - |
+| Local command sandbox (`sandbox.json`: `enabled`, `networkAccess`, `fsMode`, `mcpSandboxing`) | T1 OS sandbox + T2 egress | Shell commands and child processes (and stdio MCP servers with `mcpSandboxing`); outbound network per `networkAccess` (`DEFAULT_BLOCKED`, `COMMON_DEPENDENCIES`, `DEFAULT_ALLOWED`) + `sandbox_network` rules. Uses Seatbelt (macOS), `bwrap` (Linux), admin setup (Windows) | Built-in file tools; remote HTTP/SSE MCP servers; anything while the sandbox is off (default) or unavailable (Linux without `bwrap`). Vendor: "not a guarantee of isolation" |
+| `permissions.yaml` / `managed-settings.json` `effect: deny` | T4 harness deny rule | The matched capability (`deny > ask > allow > evaluate`, regardless of scope) | Filename-only patterns without a slash (e.g. `*.pem`) do **not** hide files from sandboxed shell commands; use `**/` patterns. Without `permissions.yaml`, default policy allows silent `fs_read` on `./**` |
+| `evaluate` effect / `approve-for-me` preset (CLI 2.36.0 / IDE 1.4.154) | model gate | Trust classifier judges actions not settled by explicit rules | Deterministic enforcement |
+| `.kiroignore` + `~/.kiro/settings/kiroignore` | T6 ignore file | **IDE**: agent tools, when `.kiroignore` is listed in `kiroAgent.agentIgnoreFiles`. **CLI V3**: direct reads + content/filename search | **Web/Mobile**: not supported. Shell commands: undocumented `[UNVERIFIED]`; use a `shell` deny rule and the local sandbox |
+| Autonomy mode (`kiroAgent.agentAutonomy`: `Supervised` / `Autopilot` ["Accept file changes" in UI]) | T4 harness deny rule | `Supervised` prompts before actions | Capability permissions apply *after* autonomy mode decides |
+| *(nothing else)* | - | Absent: T3 credential scrub | - |
 
 ### Rule semantics you must get right
-1. Schema:
-   ```yaml
-   rules:
-     - capability: [capability_name]
-       match: [glob_patterns]
-       exclude: [glob_patterns]   # optional
-       effect: [deny|ask|allow]
-   ```
+1. Schema: `rules:` list of `{ capability, match, exclude (optional), effect }`. Effects: `deny`, `ask`, `allow`, `evaluate` (precedence `deny > ask > allow > evaluate`; no precedence between scopes). Presets under `policies:`: `allow-all`, `edit-workspace`, `read-workspace`, `read-all`, `read-only-shell`, `dev-shell`, `approve-for-me`.
 2. Capabilities: `fs_read`, `fs_write`, `shell`, `web_fetch`, `web_search`, `mcp`, `subagent`, `skill`, `power`, `context`, `diagnostics`, `sandbox_network`. Meta: `all`, `builtin`, `filesystem`.
-3. Precedence is **deny > ask > allow regardless of scope**, unlike OpenCode's last-match-wins.
-4. The vendor examples cover `fs_write`, not reads. For secret *reading* use `capability: fs_read` with the same match list plus `~/.ssh/**`, `~/.aws/**`.
-5. `.kiroignore` coverage is uneven by surface (IDE / CLI V3 / Web / Mobile); always state which surface a verdict applies to. `kiroAgent.agentIgnoreFiles: []` disables ignore files entirely.
+3. **In fs patterns, `*` matches within one path component**, so `*.env` misses nested files, and **filename-only patterns without a slash do not reach sandboxed shells**. Use `**/.env`, `**/.env.*`, `**/*.pem`.
+4. **Without `permissions.yaml`, Kiro allows silent `fs_read` on `./**`** — in-repo secrets are readable without a prompt.
+5. **Headless untrusted runs (CLI 3.11.0+):** non-interactive `kiro-cli chat --no-interactive` trusts the workspace implicitly unless `--workspace-trust=untrusted` is passed. With `--workspace-trust=untrusted`, Kiro skips all workspace config **and runs no hooks at all** (including your own `PreToolUse` guards). Headless mode turns every `ask` into a `deny`.
+6. **Shell parsing hardening:** refuses unparseable bash/PowerShell commands (IDE 1.4.51 / CLI V3); variable assignments count as subcommands and bash-style `\"` is refused in PowerShell (IDE 1.7.2 / CLI 3.10.0); recursive deletes of root/home refused unconditionally (IDE 1.7.25 / CLI 3.10.3).
 
 ### Detection checklist
 | Check | Severity | Where to look |
 |---|---|---|
-| repo-visible: committed `kiroAgent.agentAutonomy` = Autopilot with no container, or `kiroAgent.agentIgnoreFiles: []` (disables ignoring entirely) | Critical | `.vscode/settings.json`, `*.code-workspace` |
-| repo-visible: `.kiro/hooks/**` or `.kiro/agents/**` committed with unreviewed executable behaviour | Critical | `.kiro/` |
+| repo-visible: `.kiro/hooks/**` or `.kiro/agents/**` committed with unreviewed executable behaviour, or committed `kiroAgent.agentAutonomy` = Autopilot / `kiroAgent.agentIgnoreFiles: []` | Critical | `.kiro/`, `.vscode/settings.json`, `*.code-workspace` |
+| out-of-band: `policies: [approve-for-me]` or `allow-all` in a permissions file, or `--trust-all-tools` / `/tools trust-all`, or Autopilot with no sandbox/container | Critical | `~/.kiro/settings/permissions.yaml`, `~/.kiro/workspace-roots/*/permissions.yaml`, CI scripts |
+| repo-visible: CI running `kiro-cli chat --no-interactive` on PR checkouts without `--workspace-trust=untrusted` | High | `.github/workflows/**` |
+| repo-visible: `.kiro/agents/*` with `permissions` `allow` rules, or `.kiro/settings/cli.json` setting `chat.defaultAgent` | High | `.kiro/` |
 | repo-visible: `.kiroignore` absent, not covering the standard set, or the only protection present | High | repo root |
-| repo-visible: `.kiro/settings/` committed weak; repo docs claiming `.kiroignore` protects the CLI | Medium | `.kiro/`, `README*` |
-| out-of-band: autonomy mode = Autopilot with no container | Critical | Kiro IDE settings |
-| out-of-band: no `fs_read` deny rules for credential paths, or no `shell` deny rules, in `~/.kiro/workspace-roots/<hash>/permissions.yaml`; `web_fetch` not `ask`; `mcp` unrestricted | High | user config |
+| out-of-band: local sandbox off (default); no `**/` `fs_read` or `shell` deny rules in `permissions.yaml`; `web_fetch` / `mcp` unrestricted; IDE `kiroAgent.agentIgnoreFiles` missing `.kiroignore` | High | `~/.kiro/settings/{sandbox.json,permissions.yaml}`, IDE settings |
 
 ### Hardened baseline
-`.kiroignore` (repo-committable): the standard set. **Ignored from repo scope:** all of `permissions.yaml` (both locations sit under `~/.kiro/`) and the autonomy mode. Write this to `~/.kiro/settings/permissions.yaml` and/or `~/.kiro/workspace-roots/<hash>/permissions.yaml`:
+Commit `.kiroignore` (the standard set) and `.kiro/settings/sandbox.json` (repo file can only tighten; also copy to `~/.kiro/settings/sandbox.json`; optional `"fsMode": "block"` restricts sandboxed reads further; Linux needs `bwrap`, Windows needs `/sandbox setup`):
+```json
+{
+  "enabled": true,
+  "networkAccess": "DEFAULT_BLOCKED",
+  "mcpSandboxing": true
+}
+```
+Write `~/.kiro/settings/permissions.yaml` and/or `~/.kiro/workspace-roots/<hash>/permissions.yaml`:
 ```yaml
 rules:
   - capability: fs_read
-    match: ["*.env", "*.env.*", "*.pem", "*.key", "id_rsa*", "**/.netrc", "**/.npmrc", "~/.ssh/**", "~/.aws/**", "~/.kube/**", "~/.config/gcloud/**"]
+    match: ["**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*", "**/.netrc", "**/.npmrc", "secrets/**", "~/.ssh/**", "~/.aws/**", "~/.kube/**", "~/.config/gcloud/**"]
     effect: deny
   - capability: fs_write
-    match: ["*.env", "*.pem", "*.key"]
+    match: ["**/.env", "**/.env.*", "**/*.pem", "**/*.key"]
     effect: deny
   - capability: shell
     match: ["rm -rf *", "sudo *", "env", "printenv*", "cat *.env*", "cat ~/.ssh/*", "curl *", "wget *"]
@@ -240,11 +257,11 @@ rules:
 ```
 
 ### Verify at runtime
-Read `~/.kiro/settings/permissions.yaml` and the matching `~/.kiro/workspace-roots/<hash>/permissions.yaml` (identify the hash by matching the workspace path). In Kiro IDE settings confirm `kiroAgent.agentAutonomy` = Supervised and `kiroAgent.agentIgnoreFiles` is non-empty. Test `fs_read` of `.env` (expect deny) and shell `cat .env` (expect deny from the shell rule, since `.kiroignore` shell coverage is unverified).
+Inspect `~/.kiro/settings/{permissions.yaml,sandbox.json}`, `~/.kiro/workspace-roots/<hash>/permissions.yaml`, and `.kiro/{settings/sandbox.json,settings/cli.json,agents/,hooks/}`. In Kiro IDE confirm `kiroAgent.agentAutonomy` = `Supervised` and `.kiroignore` is listed in `kiroAgent.agentIgnoreFiles`. Test `fs_read` of `.env` and shell `cat .env` (both should deny).
 
 ## Sources
-- Aider: <https://aider.chat/docs/config/options.html>
-- Cline: <https://docs.cline.bot/customization/clineignore>, <https://docs.cline.bot/features/auto-approve>
-- Roo Code: <https://roocodeinc.github.io/Roo-Code/features/rooignore>, <https://roocodeinc.github.io/Roo-Code/features/auto-approving-actions/>
-- Amp: <https://ampcode.com/security>, <https://ampcode.com/news/tool-level-permissions>, <https://ampcode.com/news/mcp-permissions>
-- Kiro: <https://kiro.dev/docs/permissions/>, <https://kiro.dev/docs/kiroignore/>
+- Aider: <https://aider.chat/docs/config/options.html> · <https://aider.chat/docs/config/aider_conf.html> · <https://aider.chat/docs/config/dotenv.html>
+- Cline: <https://docs.cline.bot/customization/clineignore> · <https://docs.cline.bot/features/auto-approve> · <https://docs.cline.bot/cli/cli-reference> · <https://docs.cline.bot/customization/hooks> · <https://docs.cline.bot/features/subagents> · <https://docs.cline.bot/joining-replit> · <https://docs.cline.bot/resources/deprecations>
+- Roo Code: <https://github.com/RooCodeInc/Roo-Code> (archived) · <https://roocodeinc.github.io/Roo-Code/features/rooignore> · <https://roocodeinc.github.io/Roo-Code/features/auto-approving-actions/>
+- Amp: <https://ampcode.com/security> · <https://ampcode.com/docs/cli/settings> · <https://ampcode.com/docs/tools> · <https://ampcode.com/docs/customize/plugins> · <https://ampcode.com/docs/plugin-api> · <https://ampcode.com/docs/customize/mcp> · <https://ampcode.com/docs/orbs/handling-secrets>
+- Kiro: <https://kiro.dev/docs/permissions/> · <https://kiro.dev/docs/sandbox/> · <https://kiro.dev/docs/kiroignore/> · <https://kiro.dev/docs/custom-agents/> · <https://kiro.dev/docs/enterprise/governance/permissions/>

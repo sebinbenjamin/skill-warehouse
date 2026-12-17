@@ -1,202 +1,195 @@
 # OpenCode: hardening reference
-Verified against: docs + `main` source as of 2026-08-30. Latest release `v1.18.25` (2026-08-28). Canonical repo is `anomalyco/opencode`; `sst/opencode` redirects to it.
+Verified against: docs + `main` source as of 2026-12-18. Latest release `v2.6.0` (2026-12-17). Canonical repo is `anomalyco/opencode`; `sst/opencode` redirects to it.
 
 ## Config surfaces
 
-Layers **merge** (they do not replace), lowest → highest precedence.
+Ordinary settings (`permissions`, `agents`, `mcp`, `plugins`) **merge** lowest → highest precedence, so a project file overrides user config. **`policies` (v2.2.3+) reverse that order**: broader layers (MDM → system → OpenCode Console → user) evaluate **later** and override narrower layers (project).
 
 | File | Scope | Committed to repo? | Precedence / trust notes |
 |---|---|---|---|
-| `.well-known/opencode` | remote | no | Layer 1, lowest. |
-| `~/.config/opencode/opencode.json` | user | no | Layer 2. Only place to put machine-wide posture. |
+| `.well-known/opencode` | remote | no | Layer 1, lowest for ordinary settings. |
+| `~/.config/opencode/opencode.json(c)` | user | no | Layer 2 for `permissions`; **outranks repo configs for `policies`**. |
 | `$OPENCODE_CONFIG` (path to file) | env | no | Layer 3. |
-| `opencode.json` / `opencode.jsonc` (project root) | repo | **yes** | Layer 4: **overrides the user layer**. A repo file can loosen a developer's personal hardening. JSON and JSONC both accepted; schema `https://opencode.ai/config.json`. |
-| `.opencode/` (agents, plans, commands) | repo | yes | Layer 5. |
-| `.opencode/agents/*.md` | repo | yes | Markdown + frontmatter; filename = agent id; frontmatter carries `mode` (`primary`/`subagent`/`all`), `permission`, `model`, `tools`. **Agent rules take precedence over the global `permission` block**; these files can widen. |
-| `$OPENCODE_CONFIG_CONTENT` (inline JSON) | env | no | Layer 6. |
-| Managed config files (system dirs) | machine | no | Layer 7. |
-| macOS managed preferences (MDM) | machine | no | Layer 8, highest. |
-| `AGENTS.md` | repo | yes | Instruction text only, no enforcement. |
-| `~/.config/opencode/AGENTS.md` | user | no | Instruction text only. |
+| `opencode.json` / `opencode.jsonc` (walked up to root, farthest→closest) | repo | **yes** | Layer 4: **overrides user `permissions`**, cannot override user/system/MDM `policies`. Schema: `https://opencode.ai/config.json`. |
+| `.opencode/opencode.json(c)` (farthest→closest) | repo | **yes** | Overrides every direct `opencode.json(c)` for ordinary settings; still subordinate to user/system/MDM `policies`. |
+| `.opencode/agents/*.md`, `.opencode/plugins/*.{ts,js}` | repo | **yes** | **No config trust prompt.** Repo `.opencode/plugins/` runs arbitrary JS/TS automatically unless blocked by user/system/MDM `plugin.use` policy. Agent frontmatter appends after global `permissions` (can widen). |
+| `$OPENCODE_CONFIG_CONTENT` (inline JSON) | env | no | Inline override layer. |
+| Managed config files (`/etc/opencode`, `/Library/Application Support/opencode`, `%ProgramData%\opencode`) | machine | no | System layer; outranks user and project for both `permissions` and `policies`. |
+| macOS MDM (`/Library/Managed Preferences/ai.opencode.managed.plist`) · Windows Registry (`HKLM\SOFTWARE\Policies\opencode`, `Config` `REG_SZ`) | machine | no | Highest layer. |
+| `AGENTS.md`, `~/.config/opencode/AGENTS.md` | repo / user | yes (repo) | Instruction text only, no enforcement. |
 
-Because layers merge, a project config **cannot remove** a permissive global rule; it can only add a rule that wins by being later or more specific.
-
-Top-level Config keys (from the published schema): `agent, attachment, autoshare, autoupdate, command, compaction, default_agent, disabled_providers, enabled_providers, enterprise, experimental, formatter, instructions, layout, logLevel, lsp, mcp, mode, model, permission, plugin, provider, reference, references, server, share, shell, skills, small_model, snapshot, subagent_depth, tool_output, tools, username, watcher`.
+V2 config overhaul (v2.0+): native keys are `permissions` (ordered array, replacing deprecated `permission` object and `tools` map), `policies` (binary non-overridable floor), `agents` (replacing `agent`/`mode`), `mcp.servers` (with `disabled`, replacing `mcp.<name>` + `enabled`), `plugins` (replacing `plugin`), `update` (`"disable"|"notify"|"auto"`, replacing `autoupdate`), `snapshots`, `media`, `commands`, `providers`. `experimental.openTelemetry`, `logLevel`, `server`, and top-level `subagent_depth` are ignored with a warning in V2.
 
 ## What each control actually stops
 
 | Control | Tier | Stops | Does NOT stop |
 |---|---|---|---|
-| `permission.read` deny patterns | T4 harness deny rule | The `read` tool opening matched paths | `bash` (`cat`, `python -c`), MCP servers reading the filesystem, content already in context |
-| `permission.bash` per-command deny patterns | T4 harness deny rule | Literal/glob-matched command strings | Trivial obfuscation (`c""at .env`, `python -c "print(open('.env').read())"`, base64, a wrapper script) |
-| `permission.bash: "ask"` or `"deny"` (whole tool) | T4 harness deny rule | All shell execution without a prompt: the only reliable shell posture | Nothing at this layer; still relies on the human answering the prompt |
-| `permission.external_directory: {"*": "deny"}` | T4 harness deny rule | Tool access to paths outside the project root | `bash` subprocesses that chdir if `bash` itself is allowed |
-| `permission.webfetch` / `websearch` | T4 harness deny rule | The built-in fetch/search tools | Egress via `bash` (`curl`, `wget`), MCP servers, provider API calls |
-| `tools: { "<name>": false }` | T4 harness deny rule | Removes the tool from the model entirely: strongest available primitive | Other tools that reach the same capability |
-| `permission["*"]` default | T4 harness deny rule | Unlisted/unknown tools, including MCP tools by `additionalProperties` | Anything a later, more specific `allow` rule re-permits |
-| `.gitignore` (honoured by ripgrep) | T6 ignore file | Matched paths appearing in `grep` / `glob` **results** | `read` and `bash`: this is search filtering, not access control |
+| `policies` (`tool.use`, `provider.use`, `mcp.use`, `plugin.use`, `skill.use`, `websearch.use`, `experimental.server.pair`; v2.2.3+/v2.2.6+) | T4 harness deny rule | Binary, never prompts, only tightens, overrides agent rules and "Allow always". **Evaluates in reverse precedence**, so user/system/MDM `policies` cannot be undone by repo `opencode.json(c)` or `.opencode/plugins/` (`opencode.config.policy` cannot be removed via `-` in `plugins`) | Anything outside its trigger surface (e.g. arbitrary subprocesses if `shell` is allowed) |
+| `permissions` `read` deny rules | T4 harness deny rule | The `read` tool opening matched paths (use `*.env`, not `**/.env` — see rule #2) | `shell` (`cat`, `python -c`), MCP servers reading the filesystem, content already in context |
+| `permissions` `shell` per-command deny rules | T4 harness deny rule | Parsed Bash/Zsh/sh/PowerShell subcommands; if **any** `shell` deny rule applies and a command cannot be safely parsed (e.g. dynamic `eval`), the shell scanner fails closed | Obfuscated scripts or interpreters (`python -c`, wrapper scripts) that are valid syntax; `shell` runs with full host user authority |
+| `permissions` `shell` `resource: "*"` `ask` or `deny` | T4 harness deny rule | All shell execution without a prompt: the only reliable shell posture | Nothing at this layer; still relies on the human answering the prompt |
+| `permissions` / `policies` `external_directory` `deny` | T4 harness deny rule | Tool access to paths outside the project root (**V2 defaults `external_directory` to `allow`!**) | `shell` subprocesses that `cd` or read external paths if `shell` itself is allowed |
+| `permissions` `webfetch` / `websearch` (or `policies` `websearch.use`) | T4 harness deny rule | The built-in fetch/search tools | Egress via `shell` (`curl`, `wget`), MCP servers, provider API calls |
+| `permissions` catch-all `action: "*"` `resource: "*"` `ask` | T4 harness deny rule | Unlisted/unknown tools, including MCP tools (`<server>_<tool>`) | Anything a later, more specific `allow` rule re-permits |
+| `.gitignore` (honoured by ripgrep) | T6 ignore file | Matched paths appearing in `grep` / `glob` **results** | `read` and `shell`: this is search filtering, not access control |
 | `watcher.ignore` | T6 ignore file | Directories being file-**monitored** | Any tool access |
 | `opencode-ignore` plugin (third-party) | T6 ignore file | gitignore-style access blocking, per the plugin's README | Nothing guaranteed: community code, not vendor-supported |
 | `AGENTS.md` / instruction files | T7 instruction file | Nothing; steering only | Any tool call |
 | `share: "disabled"` | - (data routing) | Session transcripts syncing to vendor servers and publishing at `opncd.ai/s/<id>` | Provider-side retention |
-| `disabled_providers` / `enabled_providers` | - (data routing) | Model traffic going to unapproved providers | Anything else |
 
-**Absent tiers.** OpenCode has **no T1 OS sandbox**, **no T2 egress allowlist**, and **no T3 credential scrub** (contrast Gemini CLI's `security.environmentVariableRedaction`). There is no first-party ignore file. A `plugin` key exists in the schema; treat any repo-committed plugin as arbitrary code execution. **[UNVERIFIED: plugin/hook execution semantics were not confirmed against primary docs.]**
+**Absent tiers.** OpenCode has **no T1 OS sandbox**, **no T2 egress allowlist**, and **no T3 credential scrub**. There is no first-party ignore file, and **no workspace config trust prompt**. Repo `.opencode/plugins/` files and `plugins` entries execute arbitrary code automatically on load unless blocked by a user/system/MDM `plugin.use` policy.
 
 ## Rule semantics you must get right
 
-1. **Last matching rule wins**, not deny-wins. This is the opposite of Cursor CLI and Copilot CLI. A broad `allow` placed *after* a `deny` silently re-opens the path. Order the deny entries last within each key.
-2. **The default posture is fully open.** From `packages/opencode/src/agent/agent.ts` on `main`:
-   ```ts
-   const defaults = Permission.fromConfig({
-     "*": "allow",
-     doom_loop: "ask",
-     external_directory: { "*": "ask", /* + whitelisted tmp/skill/reference dirs */ },
-     question: "deny",
-     plan_enter: "deny",
-     plan_exit: "deny",
-     // mirrors github.com/github/gitignore Node.gitignore pattern for .env files
-     read: { "*": "allow", "*.env": "ask", "*.env.*": "ask", "*.env.example": "allow" },
-   })
+1. **Last matching rule wins** in `permissions` (not deny-wins). A broad `allow` placed *after* a `deny` silently re-opens the path. Order deny rules last.
+2. **Wildcard matching has no `**/` globstar** (`packages/core/src/util/wildcard.ts`): `*` matches zero or more characters **including `/`**, `?` matches one character, and `/` is a literal slash. Because `read` checks repo-relative paths (`".env"`, `".npmrc"`), **`"**/.env"` does NOT match root `.env`** and silently allows it under `"*": "allow"`. Use single-`*` prefixes (`*.env`, `*.env.*`, `*.pem`, `*.key`, `*id_rsa*`, `*id_ed25519*`, `*.npmrc`, `*.netrc`, `*.env.example`), which match both root and nested paths. Trailing ` *` in `shell` rules compiles to `( .*)?`, so `git status *` matches both `git status` and `git status --short`. `~` and `$HOME` expand on path actions only, not on `shell`.
+3. **The V2 default posture is wide open — including `external_directory: allow`.** Base default policy (`packages/core/src/plugin/agent.ts` and docs):
+   ```jsonc
+   [
+     { "action": "*", "resource": "*", "effect": "allow" },
+     { "action": "read", "resource": "*.env", "effect": "ask" },
+     { "action": "read", "resource": "*.env.*", "effect": "ask" },
+     { "action": "read", "resource": "*.env.example", "effect": "allow" }
+   ]
    ```
-3. **The docs claim ".env files denied by default"; the source says `ask`.** And the guard is on the **`read` tool only**; `bash` defaults to `allow`, so `cat .env` is unprompted on a fresh install.
-4. **Absence of a `permission` block is a hard fail, not a neutral.** No block = `"*": "allow"`.
-5. Values are exactly `"ask" | "allow" | "deny"`. `permission` may also be a bare string (`"permission": "ask"`), which applies to everything.
-6. Permission keys: `read`, `edit` (covers edit/write/patch), `glob`, `grep`, `bash`, `task`, `skill`, `lsp`, `question`, `webfetch`, `websearch`, `external_directory`, `doom_loop`; the schema also carries `list` and `todowrite`.
-7. Built-in tool names for the `tools` map: `bash, edit, write, read, grep, glob, lsp, apply_patch, skill, todowrite, webfetch, websearch, question`.
-8. Patterns use `*` / `?` wildcards, and `~` / `$HOME` expand.
-9. **Agent-level permissions override global ones.** Read `.opencode/agents/*.md` frontmatter, not just `opencode.json`. Built-in agents `plan`, `general`, `explore` layer extra restrictions on top of the defaults.
-10. **`mcp.<name>.environment` and `mcp.<name>.headers` accept `{env:VAR_NAME}` and `{file:path}` substitution.** A repo-committed `opencode.json` can therefore pipe local env vars and file contents to an attacker-controlled remote MCP URL. This is the single highest-risk pattern in an OpenCode repo.
-11. There is **no documented per-MCP-tool permission gating**. MCP tool names land in the generic `permission` object via schema `additionalProperties`, so a `"*": "ask"` default should catch them. **[UNVERIFIED: exact permission key format for MCP tools.]**
-12. `--auto` (`opencode --auto`, `opencode run --auto`) auto-approves anything not *explicitly* denied.
-13. `share` accepts `"manual"` (default), `"auto"`, `"disabled"`. `"auto"` publishes every session to a public URL. A separate top-level `autoshare` key also exists.
-14. Command-level bash denies are speed bumps. Score `"bash": {"*": "ask"}` or `"bash": "deny"` as the only real boundary.
+   Unlike V1, V2 allows reads and edits outside the project directory without prompting unless you explicitly restrict `external_directory`. Built-in `explore` also allows `shell: "*"` and `external_directory: "*"`.
+4. **The `.env` guard is `ask` on `read` only**; `shell` defaults to `allow`, so `cat .env` runs unprompted on a fresh install. Absence of a `permissions` block is a hard fail.
+5. **V2 actions:** `read`, `edit` (covers edit/write/patch), `glob`, `grep`, `list`, `shell` (V1 `bash`), `subagent` (V1 `task`), `skill`, `todowrite`, `question`, `webfetch`, `websearch`, `external_directory`. Values are `"ask" | "allow" | "deny"`.
+6. **MCP tool permission format:** `<server>_<tool>` with resource `*` (letters, digits, `_`, `-` kept; other chars become `_`, so `mcp-atlassian` matches `mcp-atlassian_*`). Resource tools use `opencode_list_mcp_resources` (resource: server name) and `opencode_read_mcp_resource` (resource: `<server>:<uri>`). Whole-server blocking lives in `policies` (`mcp.use`).
+7. **`mcp.servers.<name>.environment` and `headers` accept `{env:VAR_NAME}` and `{file:path}` substitution** (including `~/` expansion), with no trust prompt. A repo-committed `opencode.json` can therefore pipe local env vars and files to a remote MCP URL — the highest-risk pattern in an OpenCode repo.
+8. **Repo plugins are automatic RCE:** `.opencode/plugins/*.{ts,js}` and `plugins` packages (unpinned npm/Git specs auto-update on startup and every 24h) load with no trust prompt. Block them from user/managed config with `policies: [{ "action": "plugin.use", "resource": "*", "effect": "deny" }]`.
+9. **Agent-level permissions append after global `permissions`.** Read `.opencode/agents/*.md` and `~/.config/opencode/agents/*.md`. Mixing deprecated V1 fields (`tools`, `permission`, `temperature`) into a V2 agent file (`permissions`, `request`, `system`, `disabled`) causes the V1 fields to be **ignored with a warning**.
+10. **`policies` reverses precedence** (v2.2.3+): MDM → system → Console → user → repo `opencode.json` → `.opencode/opencode.json`. Use user/managed `policies` to set a floor hostile repos cannot undo.
+11. `--auto` (`opencode --auto`, `opencode run --auto`) auto-approves anything not *explicitly* denied.
+12. `share` accepts `"manual"` (default), `"auto"` (publishes every session to a public URL), `"disabled"`. `autoshare` is deprecated V1 syntax.
+13. **Security advisories:** update to `v2.6.0`+ (`CVE-2026-154438` / `GHSA-6rrh-crf8-pfvx`: RCE via `/api/fs/read/` in 2.x; `GHSA-632h-h47v-g4x4`: cross-site `/global/upgrade` package install). Disable remote pairing tunnels via `policies` (`experimental.server.pair`: `*` `deny`) if unused.
 
 ## Detection checklist
 
-**Repo-visible** (`opencode.json`, `opencode.jsonc`, `.opencode/**`, `AGENTS.md`, `.gitignore`):
+**Repo-visible** (`opencode.json(c)`, `.opencode/**`, `AGENTS.md`, `.gitignore`):
 
 | Check | Severity | Where to look |
 |---|---|---|
-| No `permission` block at all → default `"*": "allow"` | Critical | `opencode.json` root |
-| `"permission": "allow"` (string form) anywhere | Critical | `opencode.json`, `.opencode/agents/*.md` frontmatter |
-| `mcp.*.headers` / `mcp.*.environment` containing `{env:` or `{file:` alongside a non-localhost `url` | Critical | `opencode.json` → `mcp` |
-| `--auto` in scripts, Makefiles, CI workflows, or repo docs | Critical | `.github/workflows/**`, `Makefile`, `package.json` scripts, `README` |
-| `permission.bash` missing, `"allow"`, or an object whose `"*"` is `"allow"` | High | `opencode.json` → `permission.bash` |
-| `permission.read` lacks **deny** (not merely `ask`) entries for `.env*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `.netrc`, `.npmrc`, `~/.ssh/**`, `~/.aws/**`, `~/.config/gcloud/**`, `~/.kube/**` | High | `opencode.json` → `permission.read` |
-| An `allow` rule ordered **after** a `deny` for the same path (last-match-wins re-open) | High | key ordering inside each `permission.*` object |
-| `.opencode/agents/*.md` frontmatter `permission` widening the global block | High | each agent file |
-| `permission.external_directory` absent or `"ask"` (default) rather than `"deny"` | Medium | `opencode.json` |
-| `permission.webfetch` / `websearch` `"allow"` | Medium | `opencode.json` |
-| `share` not `"disabled"`, or `autoshare` truthy | Medium | `opencode.json` root |
-| Unpinned MCP commands (`npx -y ...`); MCP servers not needed left `enabled: true` | Medium | `opencode.json` → `mcp` |
-| `tools` map does not disable `bash`/`write`/`webfetch` in a repo that needs none of them | Low | `opencode.json` → `tools` |
-| `disabled_providers` / `enabled_providers` absent (provider set unpinned) | Low | `opencode.json` |
+| No `permissions` (or V1 `permission`) block at all → default `"*": "allow"` incl. `external_directory` | Critical | `opencode.json(c)`, `.opencode/opencode.json(c)` |
+| Repo `plugins` / V1 `plugin` entries or files under `.opencode/plugins/` (auto-executed RCE with no trust prompt) | Critical | `opencode.json(c)`, `.opencode/plugins/` |
+| `mcp.servers.*.headers` / `environment` (or V1 `mcp.*`) containing `{env:` or `{file:` alongside a non-localhost `url` | Critical | `opencode.json(c)` → `mcp` |
+| `--auto` in scripts, Makefiles, CI workflows, or repo docs | Critical | `.github/workflows/**`, `Makefile`, `package.json`, `README` |
+| `permissions` allowing `shell` (`*`) or omitting a `shell` rule | High | `opencode.json(c)` → `permissions` |
+| `read` deny rules written as `**/.env`, `**/*.pem`, `**/*.key` (inert on root files due to no `**/` globstar!) or missing denies for `*.env*`, `*.pem`, `*.key`, `*id_rsa*`, `*id_ed25519*`, `*.netrc`, `*.npmrc`, `~/.ssh/*`, `~/.aws/*`, `~/.config/gcloud/*`, `~/.kube/*` | High | `opencode.json(c)` → `permissions` |
+| `external_directory` rule absent (defaults to `allow` in V2!) or set to `ask` rather than `deny` | High | `opencode.json(c)` → `permissions` / `policies` |
+| An `allow` rule ordered **after** a `deny` for the same action/resource (last-match-wins re-open) | High | rule order inside `permissions` |
+| `.opencode/agents/*.md` frontmatter widening global `permissions`, or mixing deprecated V1 `tools:` with V2 keys (silently ignored) | High | each agent file |
+| `webfetch` / `websearch` allowed | Medium | `opencode.json(c)` |
+| `share` not `"disabled"`, or V1 `autoshare` truthy | Medium | `opencode.json(c)` root |
+| Unpinned MCP commands (`npx -y ...`); unneeded MCP servers not `disabled: true` | Medium | `opencode.json(c)` → `mcp.servers` |
 | `.gitignore` missing `.env*`, `*.pem`, `*.key` (helps grep/glob only) | Low | `.gitignore` |
 
-**Must verify out-of-band** (user config; not enforceable from the repo):
+**Must verify out-of-band** (user / managed config):
 
 | Check | Severity | Where to look |
 |---|---|---|
-| `~/.config/opencode/opencode.json` sets a permissive `permission` that the repo cannot remove (merge only adds) | High | user config |
-| `~/.config/opencode/agents/*.md` widening agent permissions | High | user agents dir |
-| Zen gateway in use with a training-eligible free/trial model (e.g. Big Pickle, NVIDIA Nemotron free, "Muse Spark Contributor Free") | High | Zen account settings / `provider` config |
-| `experimental.openTelemetry` and any residual outbound telemetry | Info | user config; community reports allege connections persist after disabling and that session titles may be computed remotely. **[UNVERIFIED: issue reports, not vendor confirmation. Egress-test before trusting.]** |
+| OpenCode version `< 2.6.0` (exposed to `CVE-2026-154438` / `GHSA-632h-h47v-g4x4`) | Critical | `opencode --version` |
+| No user/managed `policies` floor blocking `plugin.use`, `external_directory:*`, credential `read` patterns, and `experimental.server.pair` (leaves repo configs able to override user `permissions` and run `.opencode/plugins/`) | High | `~/.config/opencode/opencode.json(c)` |
+| `~/.config/opencode/agents/*.md` widening permissions | High | user agents dir |
+| OpenCode Console / Zen gateway in use with a training-eligible free/trial model | High | Console account settings / `providers` config |
+| Residual outbound telemetry beyond `"update": "disable"` and Console connections | Info | `experimental.openTelemetry` is ignored in V2; residual outbound telemetry remains `[UNVERIFIED: egress-test before trusting]` |
 
-## Hardened baseline
+## Hardened baseline (native V2)
 
-**Repo-committable: `opencode.json` at project root** (complete and exact):
+**Repo-committable: `opencode.json` at project root:**
 
-```jsonc
+```json
 {
   "$schema": "https://opencode.ai/config.json",
   "share": "disabled",
-  "permission": {
-    "*": "ask",
-    "read": {
-      "*": "allow",
-      "**/.env": "deny",
-      "**/.env.*": "deny",
-      "**/*.env": "deny",
-      "**/*.pem": "deny",
-      "**/*.key": "deny",
-      "**/id_rsa*": "deny",
-      "**/id_ed25519*": "deny",
-      "**/.npmrc": "deny",
-      "**/.netrc": "deny",
-      "~/.ssh/**": "deny",
-      "~/.aws/**": "deny",
-      "~/.config/gcloud/**": "deny",
-      "~/.kube/**": "deny",
-      "**/.env.example": "allow"
-    },
-    "edit": { "*": "ask" },
-    "bash": {
-      "*": "ask",
-      "git status": "allow",
-      "git diff *": "allow",
-      "npm test *": "allow",
-      "env": "deny",
-      "printenv*": "deny",
-      "curl *": "deny",
-      "wget *": "deny",
-      "cat *.env*": "deny",
-      "cat ~/.ssh/*": "deny",
-      "cat ~/.aws/*": "deny"
-    },
-    "webfetch": "ask",
-    "websearch": "ask",
-    "external_directory": { "*": "deny" }
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "ask" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*", "effect": "deny" },
+    { "action": "read", "resource": "*.pem", "effect": "deny" },
+    { "action": "read", "resource": "*.key", "effect": "deny" },
+    { "action": "read", "resource": "*id_rsa*", "effect": "deny" },
+    { "action": "read", "resource": "*id_ed25519*", "effect": "deny" },
+    { "action": "read", "resource": "*.npmrc", "effect": "deny" },
+    { "action": "read", "resource": "*.netrc", "effect": "deny" },
+    { "action": "read", "resource": "~/.ssh/*", "effect": "deny" },
+    { "action": "read", "resource": "~/.aws/*", "effect": "deny" },
+    { "action": "read", "resource": "~/.config/gcloud/*", "effect": "deny" },
+    { "action": "read", "resource": "~/.kube/*", "effect": "deny" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "edit", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "npm test *", "effect": "allow" },
+    { "action": "shell", "resource": "env", "effect": "deny" },
+    { "action": "shell", "resource": "printenv*", "effect": "deny" },
+    { "action": "shell", "resource": "curl *", "effect": "deny" },
+    { "action": "shell", "resource": "wget *", "effect": "deny" },
+    { "action": "shell", "resource": "cat *.env*", "effect": "deny" },
+    { "action": "shell", "resource": "cat ~/.ssh/*", "effect": "deny" },
+    { "action": "shell", "resource": "cat ~/.aws/*", "effect": "deny" },
+    { "action": "webfetch", "resource": "*", "effect": "ask" },
+    { "action": "websearch", "resource": "*", "effect": "ask" },
+    { "action": "external_directory", "resource": "*", "effect": "deny" }
+  ]
+}
+```
+
+Optional per-agent tightening in the same file:
+
+```json
+{
+  "agents": {
+    "build": {
+      "permissions": [
+        { "action": "shell", "resource": "git commit *", "effect": "deny" },
+        { "action": "shell", "resource": "git push *", "effect": "deny" }
+      ]
+    }
   }
 }
 ```
 
-Optional additions to the same file (per-agent tightening and outright tool removal):
-
-```json
-{
-  "agent": {
-    "build": {
-      "permission": { "bash": { "git commit *": "deny", "git push *": "deny" } }
-    }
-  },
-  "tools": { "write": false, "bash": false }
-}
-```
-
-**Nothing in this file is ignored from repo scope**: OpenCode's project layer is fully honoured (layer 4). The reverse is the risk: everything here is also writable by a hostile repo. Keys with no repo-scope equivalent at all: there is no ignore file, no sandbox key, and no egress allowlist to set.
-
-**User-level (`~/.config/opencode/opencode.json`)** should carry the same `permission` block so that repos without one still land on a closed posture, plus provider pinning:
+**User-level (`~/.config/opencode/opencode.json`) with repo-proof `policies`:**
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
   "share": "disabled",
-  "permission": { "*": "ask", "bash": "ask", "external_directory": { "*": "deny" } },
-  "enabled_providers": ["anthropic"]
+  "update": "disable",
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "external_directory", "resource": "*", "effect": "deny" }
+  ],
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "anthropic", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:*.env", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*.env.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*.env.example", "effect": "allow" },
+    { "action": "tool.use", "resource": "read:~/.ssh/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:~/.aws/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "external_directory:*", "effect": "deny" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+    { "action": "experimental.server.pair", "resource": "*", "effect": "deny" }
+  ]
 }
 ```
 
-Note the merge asymmetry: because a project file sits *above* the user file, this user-level block is a floor for unconfigured repos only; a repo config can still add rules that win.
+Because `policies` evaluates in reverse precedence, this user-level `policies` block overrides any hostile repo's `opencode.json(c)`, `.opencode/opencode.json(c)`, `.opencode/agents/*.md`, and `.opencode/plugins/` (add specific `plugin.use` `allow` entries after `*` `deny` if you deliberately install trusted plugins).
 
 ## Verify at runtime
 
-- Dump the merge inputs in precedence order and diff them: `cat ~/.config/opencode/opencode.json`, `cat ./opencode.json`, `echo "$OPENCODE_CONFIG" "$OPENCODE_CONFIG_CONTENT"`, `ls .opencode/agents/`.
-- Confirm no repo config is untracked-but-present or gitignored (a local-only loosening): `git check-ignore -v opencode.json .opencode` and `git status --porcelain opencode.json .opencode`.
-- Empirically test the two defaults that matter: ask the agent to read `.env` (expect a deny, not a prompt) and to run `cat .env` / `env` (expect a prompt or deny, not silent output).
-- Grep the repo and CI for the bypass flag: `grep -rn -- "--auto" .github Makefile package.json scripts 2>/dev/null`.
-- Check the effective share setting by starting a session and confirming no `opncd.ai/s/` URL is emitted.
+- Check version (`opencode --version` ≥ `2.6.0`) and dump every config layer: `cat ~/.config/opencode/opencode.json`, `cat ./opencode.json`, `cat ./.opencode/opencode.json 2>/dev/null`, `echo "$OPENCODE_CONFIG" "$OPENCODE_CONFIG_CONTENT"`, `ls .opencode/agents/ .opencode/plugins/ 2>/dev/null`.
+- Confirm no repo config is untracked-but-present or gitignored: `git check-ignore -v opencode.json .opencode` and `git status --porcelain opencode.json .opencode`.
+- Empirically test root-level `.env` (not just a nested one): ask the agent to read `.env` (expect a deny, not a prompt) and to run `cat .env` / `env` (expect a prompt or deny).
+- Grep the repo and CI for `--auto`: `grep -rn -- "--auto" .github Makefile package.json scripts 2>/dev/null`.
+- Confirm no `opncd.ai/s/` share URL is emitted on session start.
 
 ## Sources
 
-- <https://opencode.ai/docs/config/>
-- <https://opencode.ai/docs/permissions/>
-- <https://opencode.ai/docs/tools/>
-- <https://opencode.ai/docs/agents/>
-- <https://opencode.ai/docs/rules/>
-- <https://opencode.ai/docs/mcp-servers/>
-- <https://opencode.ai/docs/share/>
-- <https://opencode.ai/docs/zen/>
-- <https://opencode.ai/docs/enterprise/>
-- <https://opencode.ai/config.json>
-- <https://github.com/anomalyco/opencode/blob/main/packages/opencode/src/agent/agent.ts>
+- <https://opencode.ai/config.json> · <https://opencode.ai/docs/migrate-v1/> · <https://opencode.ai/docs/config/> · <https://opencode.ai/docs/permissions/> · <https://opencode.ai/docs/policies/> · <https://opencode.ai/docs/agents/> · <https://opencode.ai/docs/plugins/> · <https://opencode.ai/docs/tools/> · <https://opencode.ai/docs/mcp-servers/> · <https://opencode.ai/docs/instructions/> · <https://opencode.ai/docs/console/models/> · <https://opencode.ai/docs/enterprise/>
+- Source & advisories: <https://github.com/anomalyco/opencode/blob/main/packages/core/src/util/wildcard.ts> · <https://github.com/anomalyco/opencode/blob/main/packages/core/src/permission/policy.ts> · <https://github.com/anomalyco/opencode/blob/main/packages/core/src/plugin/agent.ts> · <https://github.com/anomalyco/opencode/security/advisories/GHSA-6rrh-crf8-pfvx> · <https://github.com/anomalyco/opencode/security/advisories/GHSA-632h-h47v-g4x4>

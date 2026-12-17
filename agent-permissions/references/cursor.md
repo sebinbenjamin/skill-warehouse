@@ -1,63 +1,62 @@
-# Cursor: hardening reference
-Verified against: cursor.com docs as of 2026-08-30; changelog latest entry 2026-08-27. Docs reference behaviour "starting in Cursor 3.11".
+# Cursor (Grok Build): hardening reference
+Verified against: docs.grok.com/build as of 2026-12-18; desktop **3.35.4**. Not run locally.
+
+Cursor now ships as **Grok Build**: every `cursor.com/docs` URL redirects to `docs.grok.com/build`. Three surfaces, three sets of files. Establish which one runs against the repo before grading:
+
+- **Agents Window**: the desktop app's agent, and the cloud agents. Reads `.cursor/*`.
+- **`grok`**: the new terminal CLI. Reads `.grok/*`. It ignores `cli.json`, `permissions.json`, `sandbox.json` and `.cursorignore`.
+- **`cursor-agent`**: the legacy CLI. Reads `.cursor/cli.json`, whose reference page has been removed.
 
 ## Config surfaces
 
-Two separate permission systems: the IDE agent (`permissions.json`) and the Cursor CLI (`cli.json`). Do not conflate them.
-
 | File | Scope | Committed to repo? | Precedence / trust notes |
 |---|---|---|---|
-| `.cursorignore` | repo | **yes** | Blocks the read/edit tools and `@`-mentions. **Not** the terminal or MCP. Write-protected by the sandbox: the agent cannot edit it. Gitignore negation semantics: a file under an excluded parent directory cannot be re-included. |
-| `.cursorindexingignore` | repo | yes | Indexing-only: excluded from the codebase index but still agent-accessible. Strictly weaker than `.cursorignore`. |
-| `~/.cursor/permissions.json` | user | no | IDE agent. Concatenated with the repo file. |
-| `<workspace>/.cursor/permissions.json` | repo | **yes** | IDE agent. Precedence: team admin dashboard > `permissions.json` (per-user + per-repo **concatenated**) > IDE settings UI. When a field is defined here it "fully replaces" the IDE allowlist for that type and the IDE UI becomes read-only; an empty array after concatenation = empty allowlist with no IDE fallback. Only active when a Run Mode is enabled. |
-| `~/.cursor/cli-config.json` | user | no | Cursor CLI, global. Also holds the approval mode. |
-| `<project>/.cursor/cli.json` | repo | **yes** | Cursor CLI, **permissions only**. The only Cursor mechanism with true deny-precedence. |
-| `~/.cursor/sandbox.json` | user | no | Lower priority than the repo file. |
-| `<workspace>/.cursor/sandbox.json` | repo | **yes** | Merge order: per-user < per-repo < team-admin < hardcoded security rules. Paths union; network allow lists union unless a team-admin policy replaces them; deny lists always union; restrictive settings win. |
-| Team admin dashboard | org | no | Above all local files for `permissions.json`; can replace network allow lists. |
-| Cursor Settings UI (Run Modes, Indexing → Ignore Files, Privacy Mode) | user/org | no | Hierarchical ignore moved to `Cursor Settings > Indexing > Ignore Files` in Cursor 3.11. |
-| Cloud agent secrets & network modes | org | no | Env Variables / Runtime Secrets / Build Secrets; network mode set at user, environment, and team level. |
+| `<workspace>/.cursor/sandbox.json`, `~/.cursor/sandbox.json` | repo / user | **yes** / no | Merges **per field**, see rule 3. Project file wins over user file for `readBoundary`, `additionalReadPaths`, `privateTmp`. |
+| `<workspace>/.cursor/hooks.json`, `~/.cursor/hooks.json` | repo / user | **yes** / no | Agents Window and cloud agents. The deterministic gate on this surface, and a repo-committed execution surface. Enterprise MDM and dashboard hooks also load. |
+| `.claude/settings.json`, `.claude/settings.local.json`, `~/.claude/settings.json` | repo / user | yes / no | Their hooks load in the Agents Window too. The Third-Party Imports setting is on by default. |
+| `<workspace>/.cursor/permissions.json`, `~/.cursor/permissions.json` | repo / user | **yes** / no | Allowlists only. The two files concatenate and replace the IDE allowlist for any field they define; an empty result means an empty allowlist. A team Auto-review config makes both inert for `autoRun`. |
+| `.cursorignore` | repo | **yes** | Agent and Tab file access, `@` mentions. Not the terminal, not MCP, not the `grok` CLI. |
+| `.cursorindexingignore` | repo | yes | Indexing only; strictly weaker. |
+| `.cursor/agents/*.md` | repo | yes | Subagents (also `.claude/agents/`, `.grok/agents/`); `readonly: true` restricts writes. |
+| `.grok/config.toml` | repo | yes | `grok` only. Project scope honours just `[mcp_servers]`, `[plugins]` and `[permission]`; `[permission]` evaluates **deny > ask > allow**. |
+| `~/.grok/config.toml`; `/etc/grok/requirements.toml` | user / machine | no | `grok` only. `requirements.toml` pins values lower layers cannot override. |
+| `~/.cursor/cli-config.json`, `<project>/.cursor/cli.json` | user / repo | no / yes | `cursor-agent` only. **[UNVERIFIED that its `deny` list is still honoured: the page that said so is gone.]** |
+| Settings > Agents > Approvals & Execution | user | no | Run Mode, Read Access, sandbox network mode. |
+| Team dashboard | org | no | Can force Run Mode, read policy, network policy and Privacy Mode. |
 
-Cursor ships a **default** ignore list including `**/.env*`, lock files, binaries, `node_modules/`, `.git/`.
-
-Always write-protected regardless of config: `.cursor/*.json`, `.cursor/**/*.json`, `.cursor/.workspace-trusted`, `.claude/*.json`, `.claude/**/*.json`, `.vscode/**`, `.code-workspace`, `.git/hooks/**`, `.git/config`, `.git/info/attributes`, `.cursorignore`. Writable `.cursor` subdirs: `rules/`, `commands/`, `worktrees/`, `skills/`, `agents/`. "Users cannot weaken these hardcoded protections locally."
+Write-protected from the agent whatever the config: `.cursor/*.json`, `.cursor/**/*.json`, `.claude/*.json`, `.claude/**/*.json`, `.vscode/**`, `.code-workspace`, `.git/hooks/**`, `.git/config`, `.cursorignore`. Scripts under `.cursor/hooks/` are **not** on that list.
 
 ## What each control actually stops
 
 | Control | Tier | Stops | Does NOT stop |
 |---|---|---|---|
-| `.cursorignore` | T6 ignore file | "Code accessible by Agent, Tab, and Inline Edit" and "Code accessible via @ mention references" | Verbatim: "The terminal and MCP server tools used by Agent cannot block access to code governed by `.cursorignore`." Also: "While Cursor blocks ignored files, complete protection isn't guaranteed due to LLM unpredictability." |
-| `.cursorindexingignore` | T6 ignore file | Inclusion in the codebase index | All agent tool access |
-| `cli.json` `permissions.deny` → `Read(...)` | T4 harness deny rule | The CLI agent reading matched paths, including absolute paths outside the workspace | The IDE agent (different system); an MCP server reading the file |
-| `cli.json` `permissions.deny` → `Shell(...)` | T4 harness deny rule | Matched command bases | Equivalent commands under another name or interpreter |
-| `cli.json` `permissions.deny` → `WebFetch(*)` | T2 egress allowlist | The CLI's fetch tool | `curl`/`wget` if `Shell` allows them; MCP egress |
-| `permissions.json` `terminalAllowlist` | - (allowlist only) | Nothing; it *permits*. **Prefix-based and case-sensitive**: `git` matches anything starting with `git` | It is not a denylist; there is no deny field |
-| `permissions.json` `mcpAllowlist` | - (allowlist only) | Nothing; it permits `server:tool` pairs. Case-insensitive; globs within names | Servers reached outside a Run Mode |
-| `permissions.json` `autoRun.block_instructions` | T7 instruction file | Whatever a natural-language classifier decides to block | Anything the classifier misreads. This is a prompt, not a rule |
-| Run Mode **Auto-review** | T1 OS sandbox (partial) | "Allowlisted calls run immediately. Other shell commands run in the sandbox when possible" | Anything when the sandbox is not possible |
-| Run Mode **Run Everything** | - | Nothing. "Every tool call runs automatically": no sandboxing, no classifier | This is Cursor's YOLO equivalent |
-| `sandbox.json` `type` | T1 OS sandbox | `workspace_readwrite` (default) / `workspace_readonly` constrain writes | Reads: see the `~/.ssh` gap below. `insecure_none` disables it |
-| `sandbox.json` `networkPolicy` | T2 egress allowlist | `default: "deny"` blocks egress; `deny` list always overrides `allow`. RFC 1918 ranges (`10.x`, `172.16.x`, `192.168.x`, `127.x`), IPv6 private ranges, and the metadata endpoint `169.254.169.254` are **blocked by default to prevent SSRF**; this kills the classic IMDS credential grab | Egress from outside the sandbox (Run Everything mode) |
-| Cloud **Runtime Secrets** | T3 credential scrub | "their contents are redacted from the agent's tool call results, chat transcript, commits, and commit messages" | Verbatim: "users accessing the terminal environment can still view them" |
-| Cloud **Build Secrets** | T3 credential scrub | Available at Docker build only, never to the running agent | - |
-| Cloud **Environment Variables** | - | Nothing; visible to the agent, intended for non-sensitive config | - |
-| Privacy Mode | - (data routing) | Customer data used for training by Cursor; Cursor states ZDR agreements with providers; cached file contents temporary and never training data | Providers "may run risk classifiers"; data triggering abuse detectors may be stored for investigation |
+| `sandbox.json` `type` | T1 OS sandbox | Writes outside the workspace (`workspace_readwrite`, the default) or all writes (`workspace_readonly`) | Reads, at the default read boundary. `insecure_none` disables it. Run Everything bypasses it |
+| `readBoundary: "workspace"` (3.23+) | T1 OS sandbox | Sandboxed reads outside the workspace, system paths and the read allowlist. Leaves only `~/.ssh/known_hosts` readable from `~/.ssh`. Agent file reads outside the workspace ask first | `.env` inside the workspace; anything under Run Everything; MCP servers |
+| `networkPolicy` in `sandbox.json` | T2 egress allowlist | Private ranges and `169.254.169.254` by default; `deny` beats `allow` | **About 100 built-in default domains** (github.com, gitlab.com, `*.googleapis.com`, blob stores that accept uploads), unless the network mode is **sandbox.json Only**. That switch lives in Settings or the team dashboard, not in this file |
+| `.cursor/hooks.json` with `failClosed: true` | T5 hook | `beforeShellExecution`, `beforeReadFile`, `beforeMCPExecution`: any `deny` wins, exit 2 blocks | Without `failClosed`, a crash, timeout or other non-zero exit lets the action through. Invalid JSON from a permission hook blocks either way |
+| `.grok/config.toml` `[permission] deny` | T4 harness deny rule | Matching calls in the `grok` CLI | The Agents Window and `cursor-agent` |
+| `grok` sandbox `deny` globs | T1 OS sandbox | Reads and writes at those paths | Anything while `profile = "off"`, the default. Child-process network limits are Linux only |
+| `permissions.json` `terminalAllowlist`, `mcpAllowlist` | - (allowlist only) | Nothing; they permit. `git` matches every git subcommand but not `gitk` | There is no deny field |
+| Run Mode **Auto-review** | model gate, plus T1 where the sandbox applies | What a classifier judges unsafe | What it misjudges. The vendor calls Run Modes "best-effort guardrails rather than a hard security boundary" |
+| Run Mode **Run Everything** | - | Nothing: no sandbox, no classifier | Everything. This is the YOLO mode |
+| `autoRun.block_instructions` | T7 instruction file | Nothing reliably; text handed to the classifier | Anything it misreads |
+| `.cursorignore` | T6 ignore file | Agent and Tab opening matched files; `@` mentions | Verbatim: "The terminal and MCP server tools used by Agent cannot block access to code governed by `.cursorignore`." |
+| Cloud **HTTP secrets** | T3 credential scrub | The VM holds a placeholder; the real value is injected only on HTTPS to the configured host | Use of that host itself |
+| Cloud **Runtime Secrets** / **Build Secrets** | T3 credential scrub | Redacted from tool results, transcript and commits / present at image build only | Runtime secrets stay visible in the terminal environment |
+| Cloud **Environment Variables** | - | Nothing; the agent sees them | - |
+| Privacy Mode | - (data routing) | Training on your code | Models outside the zero-retention agreements, which an admin opts the team into; provider abuse review |
 
 ## Rule semantics you must get right
 
-1. **`.cursorignore` does not cover the agent terminal or MCP tools.** Documented verbatim. `cat .env` in the agent terminal is unaffected.
-2. **The sandbox leaves `~/.ssh` readable.** Verbatim from the sandbox reference: "SSL certificates and `~/.ssh` remain readable." Combined with (1), **`cat ~/.ssh/id_rsa` is blocked by neither of Cursor's two headline controls.** The only stops are a `Read(~/.ssh/**)` deny in `.cursor/cli.json`, an `autoRun.block_instructions` hint (classifier, best-effort), or a human approval. State this explicitly in any Cursor hardening report.
-3. **`permissions.json` has allowlists only, no denylist.** Blocking is expressed as natural-language `autoRun.block_instructions` handed to a classifier, e.g. `"Every AWS CLI command should go through approval first."` Score that as fundamentally weaker than a glob/regex deny rule.
-4. **`cli.json` is the opposite: deny rules take precedence over allow rules.** This is the only Cursor surface with real deny precedence, and it is repo-committable. Its absence is the headline finding for a Cursor repo.
-5. **`terminalAllowlist` is prefix matching, case-sensitive.** A bare `git` entry allows `git config --global core.pager 'sh -c ...'`. Treat bare `git`, `bash`, `sh`, `python`, `node`, `npm`, `docker` as escape hatches. `npm:install*` is the form that separates base command from arg globs.
-6. **`permissions.json` "fully replaces" the IDE allowlist for any field it defines**, and the IDE UI goes read-only. Per-user and per-repo files concatenate, so a repo can only *add*, but adding is enough to widen.
-7. `permissions.json` allowlists are **only active when a Run Mode is enabled**.
-8. CLI permission tokens: `Shell(commandBase)`, `Read(pathOrGlob)`, `Write(pathOrGlob)`, `WebFetch(domainOrPattern)`, `Mcp(server:tool)`. Globs use `**`, `*`, `?`. Relative paths are workspace-scoped; absolute paths target external files. WebFetch: `*` = all, `*.example.com` = subdomains, `example.com` = exact only.
-9. CLI approval modes: `allowlist`, `auto-review`, `unrestricted`. IDE Run Modes: Auto-review (recommended), Allowlist, Run Everything.
-10. `sandbox.json` merges rather than replaces, and **restrictive settings win**, so a repo file can tighten but a repo file with `type: "insecure_none"` cannot loosen below hardcoded rules; check the merged result, not one file.
-11. **The vendor disclaims all of it as a boundary.** "Allowlists and autoRun instructions are best-effort convenience"; Run Modes are "best-effort guardrails rather than a hard security boundary". Terminal commands require approval by default and "Agents cannot make arbitrary network requests with default settings" (restricted to GitHub, direct link retrieval, web search providers).
-12. Cloud agents: do not wildcard artifact-upload allowlists; the docs warn that "creates an exfiltration path for a prompt-injected agent." Egress IPs are published at `cursor.com/docs/ips.json`.
+1. **`.cursorignore` does not cover the terminal or MCP.** `cat .env` in the agent terminal is unaffected.
+2. **At the default read boundary the sandbox leaves `~/.ssh` readable.** The default is `"system"`. `cat ~/.ssh/id_rsa` then succeeds unless a hook denies it or a human refuses the prompt. Set `"readBoundary": "workspace"`.
+3. **A repo `sandbox.json` can loosen a user's read boundary.** Paths and deny lists union, `networkPolicy.default: "deny"` wins, and `true` wins for `disableTmpWrite`. But `readBoundary`, `additionalReadPaths` and `privateTmp` are **replaced** by the repo file. Only a team-admin read policy holds.
+4. **`networkPolicy.default: "deny"` is not default-deny** until the network mode is "sandbox.json Only".
+5. **No path deny rule can be committed for the Agents Window.** `permissions.json` has allowlists only. Use `readBoundary`, a `beforeReadFile` hook, and keep secrets out of the workspace.
+6. **Repo hooks run here, including Claude Code hooks.** Workspace trust is off by default, and the docs disagree on whether project hooks wait for it. Treat a cloned repo's hooks as live on open **[UNVERIFIED]**. Cloud agents run the repo's `.cursor/hooks.json`.
+7. **Bare allowlist entries are escape hatches:** `git`, `bash`, `sh`, `python`, `node`, `npm`, `docker`.
+8. **Cloud agents auto-run every terminal command with internet access by default.** Network modes are "Allow all", "Default + allowlist" (the same 100 domains) and "Allowlist only". Wildcarding artifact-upload hosts "creates an exfiltration path for a prompt-injected agent".
+9. **Claude Code's managed `disableBypassPermissionsMode` does not apply to `grok`.** Its own lock is honoured only from root-owned files.
 
 ## Detection checklist
 
@@ -65,60 +64,43 @@ Always write-protected regardless of config: `.cursor/*.json`, `.cursor/**/*.jso
 
 | Check | Severity | Where to look |
 |---|---|---|
-| Repo docs, README, or scripts instructing users to enable **Run Everything** mode or CLI `unrestricted` | Critical | `README*`, `CONTRIBUTING*`, `.cursor/rules/**`, `Makefile`, CI |
-| `.cursor/sandbox.json` with `"type": "insecure_none"` or `networkPolicy.default: "allow"` | Critical | `<repo>/.cursor/sandbox.json` |
-| `.cursor/sandbox.json` `additionalReadwritePaths` / `additionalReadonlyPaths` including `~`, `/`, `~/.ssh`, `~/.aws` | Critical | same file |
-| **`<repo>/.cursor/cli.json` absent**: no deny-precedence mechanism in play at all | High | `<repo>/.cursor/` |
-| `cli.json` present but missing `Read(.env*)`, `Read(~/.ssh/**)`, `Read(~/.aws/**)`, `Shell(env)`, `Shell(printenv)`, `Shell(curl)`, `Shell(wget)`, or a restrictive `WebFetch(...)` | High | `<repo>/.cursor/cli.json` → `permissions.deny` |
-| No `Read(~/.ssh/**)` deny specifically: the sandbox leaves it readable | High | same |
-| `.cursorignore` is the only protection present (ignore-file-only posture) | High | repo root |
-| `.cursor/permissions.json` `terminalAllowlist` containing bare `git`, `bash`, `sh`, `python`, `node`, `npm`, `docker` | High | `<repo>/.cursor/permissions.json` |
-| `.cursor/permissions.json` `mcpAllowlist` containing `*:*` | High | same |
-| `.cursorignore` absent or not covering `.env*`, `*.pem`, `*.key`, `id_rsa*`, `.netrc`, `.npmrc`, `secrets/`, `credentials*`, `*.tfstate`, `*.kdbx` | Medium, annotate that it does not cover the terminal or MCP | repo root |
-| `.cursorindexingignore` used where `.cursorignore` was intended (indexing-only, weaker) | Medium | repo root |
-| `.cursor/sandbox.json` absent, so no network policy is asserted | Medium | `<repo>/.cursor/` |
-| `disableTmpWrite` / `enableSharedBuildCache` left at defaults where the repo handles secrets | Low | `<repo>/.cursor/sandbox.json` |
-| `autoRun.block_instructions` does not mention credentials/env/network | Low, weak but shows intent | `<repo>/.cursor/permissions.json` |
+| Repo docs or scripts tell users to enable **Run Everything** | Critical | `README*`, `CONTRIBUTING*`, `.cursor/rules/**`, CI |
+| `"type": "insecure_none"`, or `networkPolicy.default: "allow"` | Critical | `.cursor/sandbox.json` |
+| `additionalReadwritePaths`, `additionalReadonlyPaths` or `additionalReadPaths` including `~`, `/`, `~/.ssh`, `~/.aws` | Critical | same |
+| Repo-registered hooks, unreviewed | Critical | `.cursor/hooks.json`, `.claude/settings*.json`, `.grok/hooks/` |
+| `"readBoundary": "system"` set by the repo (overrides the user's setting) | High | `.cursor/sandbox.json` |
+| `.cursor/sandbox.json` absent, or without `"readBoundary": "workspace"` | High | same |
+| Guard hooks present without `failClosed: true` | High | `.cursor/hooks.json` |
+| `terminalAllowlist` with a bare interpreter or `git`; `mcpAllowlist` with `*:*` | High | `.cursor/permissions.json` |
+| `.cursorignore` the only protection present | High | repo root |
+| `cli.json` relied on as the boundary: read by the legacy CLI only | High, inert elsewhere | `.cursor/cli.json` |
+| Hook scripts the agent can edit | Medium | `.cursor/hooks/` |
+| `.cursorignore` absent or missing secret patterns; `.cursorindexingignore` used in its place | Medium | repo root |
 
-**Must verify out-of-band** (user config / Cursor settings UI / team dashboard):
+**Must verify out-of-band:**
 
 | Check | Severity | Where to look |
 |---|---|---|
-| Run Mode is **Run Everything**, or CLI approval mode is `unrestricted`, with no container | Critical | Cursor Settings → Run Modes; `~/.cursor/cli-config.json` |
-| Cloud agent network mode is "allow all" | Critical | Cursor cloud agent settings; team dashboard |
-| Secrets stored as plain **Environment Variables** rather than **Runtime Secrets** or **Build Secrets** | High | cloud agent secret configuration |
-| `~/.cursor/permissions.json` adding broad allowlist entries that concatenate with the repo file | High | user config |
-| `~/.cursor/sandbox.json` weaker than the repo file (merge is union; still confirm) | Medium | user config |
-| **Privacy Mode** off: not detectable from the repo; on by default for Enterprise and enforceable team-wide | Medium | Cursor Settings → Privacy; team dashboard |
-| Hierarchical ignore disabled (Cursor 3.11: `Cursor Settings > Indexing > Ignore Files`) | Low | Cursor Settings |
-| Team admin dashboard policies replacing local network allow lists | Info | team dashboard |
+| Run Mode is **Run Everything** with no container | Critical | Settings > Agents > Approvals & Execution |
+| Cloud network mode "Allow all" | Critical | Cloud Agents dashboard |
+| Sandbox network mode "sandbox.json + Defaults" (the default) or "Allow All" | High | Settings > Agents > Approvals & Execution; team dashboard |
+| Cloud network mode "Default + allowlist" | High | Cloud Agents dashboard; team **Lock Network Access Policy** |
+| Cloud secrets stored as plain Environment Variables | High | cloud agent secrets |
+| `grok` sandbox `profile = "off"`, the default | High | `~/.grok/config.toml`, `.grok/sandbox.toml` |
+| Desktop older than 3.32.25 (GHSA-9c7f-cw7v-hw39: unsigned extensions) | High | About dialog |
+| Broad entries in `~/.cursor/permissions.json` | High | user config |
+| File-Deletion or External-File Protection off | Medium | Settings > Agents > Approvals & Execution |
+| Privacy Mode off, or a non-zero-retention model enabled | Medium | Settings > Privacy; team dashboard |
 
 ## Hardened baseline
 
-### `<project>/.cursor/cli.json`: repo-committable, deny-precedence, the load-bearing file
-
-```json
-{
-  "version": 1,
-  "permissions": {
-    "allow": ["Shell(git status)", "Shell(git diff)", "Shell(npm test)", "Read(src/**)"],
-    "deny": [
-      "Read(.env*)", "Read(**/.env*)", "Read(**/*.pem)", "Read(**/*.key)",
-      "Read(**/id_rsa*)", "Read(**/.netrc)", "Read(**/.npmrc)",
-      "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.config/gcloud/**)", "Read(~/.kube/**)",
-      "Shell(env)", "Shell(printenv)", "Shell(curl)", "Shell(wget)",
-      "Shell(rm)", "Shell(aws)", "Shell(gcloud)",
-      "WebFetch(*)"
-    ]
-  }
-}
-```
-
-### `<workspace>/.cursor/sandbox.json`: repo-committable, higher priority than the user file
+### `.cursor/sandbox.json`: repo
 
 ```json
 {
   "type": "workspace_readwrite",
+  "readBoundary": "workspace",
+  "additionalReadPaths": [],
   "additionalReadwritePaths": [],
   "additionalReadonlyPaths": [],
   "disableTmpWrite": true,
@@ -131,67 +113,82 @@ Always write-protected regardless of config: `.cursor/*.json`, `.cursor/**/*.jso
 }
 ```
 
-Field defaults for reference: `type` = `"workspace_readwrite"` (also `"workspace_readonly"`, `"insecure_none"`); `additionalReadwritePaths` = `[]`; `additionalReadonlyPaths` = `[]`; `disableTmpWrite` = `false`; `enableSharedBuildCache` = `false`; `networkPolicy.default` = `"deny"`; `networkPolicy.allow` accepts exact domain, `*.example.com`, or CIDR; `networkPolicy.deny` always blocks and overrides allow.
+Put the same file at `~/.cursor/sandbox.json` so repos without one still start closed. Then set the network mode to **sandbox.json Only**: without that manual step the built-in domain list stays open. Tools that keep state in the home directory may need an `additionalReadPaths` entry.
 
-### `<workspace>/.cursor/permissions.json`: repo-committable, allowlist-only
+### `.cursor/hooks.json`: repo
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      { "command": ".cursor/hooks/guard-shell.sh", "failClosed": true }
+    ],
+    "beforeReadFile": [
+      { "command": ".cursor/hooks/guard-read.sh", "failClosed": true }
+    ],
+    "beforeMCPExecution": [
+      { "command": ".cursor/hooks/guard-mcp.sh", "failClosed": true }
+    ]
+  }
+}
+```
+
+Each script reads JSON on stdin (`command` and `cwd`; `file_path`; `tool_name` and `tool_input`) and prints `{"permission": "allow" | "deny" | "ask"}`. Propose the scripts with the file: with `failClosed`, a missing script blocks every call. A hook matches strings, so it is a speed bump for shell commands; `readBoundary` is the real control.
+
+### `.cursor/permissions.json`: repo
 
 ```json
 {
   "mcpAllowlist": [],
   "terminalAllowlist": ["git status", "git diff", "npm test", "npm:run test*"],
   "autoRun": {
-    "allow_instructions": [
-      "Read-only inspection of source files in the workspace may run without approval."
-    ],
     "block_instructions": [
       "Every command that reads environment variables or credential files should go through approval first.",
-      "Every AWS CLI command should go through approval first.",
       "Every outbound network request should go through approval first."
     ]
   }
 }
 ```
 
-An empty `mcpAllowlist` after concatenation means an empty allowlist with **no IDE fallback**; that is the intended lockdown, but confirm the per-user file is not adding entries.
+### `/etc/grok/requirements.toml`: machine, for the `grok` CLI
 
-### `.cursorignore`: repo root
+```toml
+[ui]
+disable_bypass_permissions_mode = true
 
-```
-.env
-.env.*
-*.pem
-*.key
-id_rsa*
-id_ed25519*
-.netrc
-.npmrc
-secrets/
-credentials*
-*.tfstate
-*.kdbx
+[sandbox]
+profile = "strict"
 ```
 
-**Ignored / not settable from repo scope:** Privacy Mode, Run Mode selection, cloud agent network mode and secret classes, team admin policies, and the Cursor Settings indexing options. None of these can be asserted by a committed file; report them as user/admin actions. Note also that `.cursor/*.json` and `.cursorignore` are hardcoded write-protected, so the agent cannot tamper with the files above once committed.
+Built-in profiles do not protect `~/.ssh`; add a custom `deny` list for the credential paths in `controls.md`.
+
+### `.cursorignore`: repo
+
+One glob per line: `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `.netrc`, `.npmrc`, `secrets/`, `credentials*`, `*.tfstate`, `*.kdbx`. Advisory.
+
+**Not settable from a repo:** Run Mode, sandbox network mode, Privacy Mode, cloud network mode and secret classes, team policies. Report these as manual steps.
 
 ## Verify at runtime
 
-- IDE: `Cursor Settings` → Run Modes (confirm not "Run Everything"); → `Indexing` → `Ignore Files` (confirm hierarchical ignore); → Privacy (confirm Privacy Mode).
-- CLI: `cat ~/.cursor/cli-config.json` for the approval mode; `cat <project>/.cursor/cli.json` for the deny list.
-- Confirm concatenation, not replacement, by reading `~/.cursor/permissions.json` alongside `<workspace>/.cursor/permissions.json`.
-- Confirm the merged sandbox posture by reading `~/.cursor/sandbox.json` and `<workspace>/.cursor/sandbox.json` together; restrictive settings win and deny lists union.
-- Empirical checks in an agent terminal: `cat .env` (expect the `.cursorignore` gap; it will succeed unless `cli.json` denies it) and `cat ~/.ssh/id_rsa` (expect success under the sandbox alone; must be denied by `cli.json`).
-- Network: with `networkPolicy.default: "deny"`, `curl https://169.254.169.254/` and an arbitrary external host should both fail from a sandboxed command.
-- Cloud agents: compare outbound behaviour against the published egress IPs at `cursor.com/docs/ips.json`.
+- In an agent terminal: `cat ~/.ssh/id_rsa` must fail with `readBoundary: "workspace"`; `cat .env` succeeds unless a hook denies it.
+- `curl https://gitlab.com` from a sandboxed command: success means the default domain list is still open.
+- Break a guard script on purpose and confirm the action is blocked, which proves `failClosed`.
+- Settings > Agents > Approvals & Execution: confirm Run Mode, Read Access and network mode.
 
 ## Sources
 
-- <https://cursor.com/docs/context/ignore-files>
-- <https://cursor.com/docs/reference/permissions>
-- <https://cursor.com/docs/agent/security>
-- <https://cursor.com/docs/agent/security/run-modes>
-- <https://cursor.com/docs/reference/sandbox>
-- <https://cursor.com/docs/cli/reference/permissions>
-- <https://cursor.com/docs/cli/reference/configuration>
-- <https://cursor.com/docs/cloud-agent/security-network>
-- <https://cursor.com/docs/enterprise/privacy-and-data-governance>
-- <https://cursor.com/data-use>
+- <https://docs.grok.com/build/agents-window/reference/sandbox>
+- <https://docs.grok.com/build/agents-window/agent/security/run-modes>
+- <https://docs.grok.com/build/agents-window/agent/security>
+- <https://docs.grok.com/build/agents-window/hooks>
+- <https://docs.grok.com/build/agents-window/reference/third-party-hooks>
+- <https://docs.grok.com/build/agents-window/reference/permissions>
+- <https://docs.grok.com/build/agents-window/reference/ignore-file>
+- <https://docs.grok.com/build/agents-window/cloud-agent/security-network>
+- <https://docs.grok.com/build/agents-window/enterprise/privacy-and-data-governance>
+- <https://docs.grok.com/build/features/permissions>
+- <https://docs.grok.com/build/features/sandbox>
+- <https://docs.grok.com/build/settings/reference>
+- <https://docs.grok.com/build/enterprise>
+- <https://github.com/cursor/cursor/security/advisories/GHSA-9c7f-cw7v-hw39>
