@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate maintained Markdown, embedded configs, frontmatter, links, and sync invariants."""
+"""Validate skill invocation policies, maintained Markdown, configs, links, and sync invariants."""
 
 from __future__ import annotations
 
@@ -30,8 +30,24 @@ FENCE_RE = re.compile(
 )
 FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-IGNORED_LINK_PREFIXES = ("http://", "https://", "mailto:", "#", "t3-thread://")
+IGNORED_LINK_PREFIXES = ("http://", "https://", "mailto:", "t3-thread://")
+HEADING_RE = re.compile(r"^#{1,6}[ \t]+(.+)$", re.MULTILINE)
 VERIFIED_DATE_RE = re.compile(r"^Verified against:.*\b\d{4}-\d{2}-\d{2}\b", re.MULTILINE)
+
+
+class SkillLoader(yaml.SafeLoader):
+    """Reject ambiguous skill metadata without changing vendor config parsing."""
+
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep=deep)
+        if len(result) != len(node.value):
+            raise yaml.YAMLError(f"duplicate key in mapping at line {node.start_mark.line + 1}")
+        return result
+
+    def construct_scalar(self, node):
+        if node.tag == "tag:yaml.org,2002:bool" and node.value.lower() not in ("true", "false"):
+            raise yaml.YAMLError(f"use true or false for boolean at line {node.start_mark.line + 1}")
+        return super().construct_scalar(node)
 
 
 def strip_jsonc(text: str) -> str:
@@ -127,7 +143,6 @@ class Validator:
         self.failures: list[str] = []
         self.counts: Counter[str] = Counter()
         self.node_path = shutil.which("node")
-        self._warned_no_node = False
 
     def fail(self, msg: str) -> None:
         self.failures.append(msg)
@@ -138,14 +153,12 @@ class Validator:
 
     def check_js_syntax(self, rel: str, line: int, body: str) -> None:
         if not self.node_path:
-            if not self._warned_no_node:
-                print("WARN: 'node' not found on PATH; skipping JavaScript syntax checks")
-                self._warned_no_node = True
+            self.fail(f"{rel}:{line}: Node.js is required to check JavaScript syntax")
             return
 
         suffix = ".mjs" if re.search(r"^\s*(?:import|export)\b", body, re.MULTILINE) else ".js"
         with tempfile.NamedTemporaryFile(
-            mode="w", suffix=suffix, encoding="utf-8", delete=False
+            mode="w", suffix=suffix, encoding="utf-8", newline="\n", delete=False
         ) as tmp:
             tmp.write(body)
             tmp_path = Path(tmp.name)
@@ -173,20 +186,34 @@ class Validator:
             self.fail(f"{rel}: missing YAML frontmatter")
             return
         try:
-            data = yaml.safe_load(m.group(1))
+            data = yaml.load(m.group(1), Loader=SkillLoader)
         except Exception as exc:
             self.fail(f"{rel}: invalid YAML frontmatter: {exc}")
             return
         if not isinstance(data, dict):
             self.fail(f"{rel}: frontmatter must be a YAML mapping")
             return
-        if not isinstance(data.get("name"), str) or not data["name"].strip():
-            self.fail(f"{rel}: frontmatter missing non-empty 'name'")
+        if data.get("name") != path.parent.name:
+            self.fail(f"{rel}: skill name must match directory '{path.parent.name}'")
         if not isinstance(data.get("description"), str) or not data["description"].strip():
             self.fail(f"{rel}: frontmatter missing non-empty 'description'")
         if data.get("disable-model-invocation") is not True:
             self.fail(f"{rel}: frontmatter must set 'disable-model-invocation: true'")
         self.counts["frontmatter"] += 1
+
+    def check_codex_policy(self, skill: Path) -> None:
+        path = skill / "agents" / "openai.yaml"
+        try:
+            data = yaml.load(path.read_text(encoding="utf-8"), Loader=SkillLoader)
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+            self.fail(f"{self.rel(path)}: cannot load Codex policy: {exc}")
+            return
+
+        policy = data.get("policy") if isinstance(data, dict) else None
+        if not isinstance(policy, dict) or policy.get("allow_implicit_invocation") is not False:
+            self.fail(f"{self.rel(path)}: policy.allow_implicit_invocation must be false")
+            return
+        self.counts["codex_policies"] += 1
 
     def check_fenced_blocks(self, path: Path, text: str) -> None:
         rel = self.rel(path)
@@ -244,14 +271,24 @@ class Validator:
             raw_target = m.group(1).strip("<>")
             if any(raw_target.startswith(prefix) for prefix in IGNORED_LINK_PREFIXES):
                 continue
-            target = raw_target.split("#", 1)[0]
-            if not target:
-                continue
-            resolved = (path.parent / target).resolve()
+            target, _, fragment = raw_target.partition("#")
+            resolved = (path.parent / target).resolve() if target else path
+            line = prose[: m.start()].count("\n") + 1
             self.counts["links"] += 1
             if not resolved.exists():
-                line = prose[: m.start()].count("\n") + 1
                 self.fail(f"{rel}:{line}: broken relative link '{raw_target}'")
+            elif fragment and resolved.suffix == ".md" and resolved.is_relative_to(self.root):
+                # Local links use plain Markdown headings. Ignore headings in report templates.
+                body = prose
+                if resolved != path:
+                    body = FENCE_RE.sub("", resolved.read_text(encoding="utf-8"))
+                anchors = {
+                    re.sub(r"[^\w -]", "", title.strip().lower()).replace(" ", "-")
+                    for title in HEADING_RE.findall(body)
+                }
+                if fragment not in anchors:
+                    self.fail(f"{rel}:{line}: missing heading for '{raw_target}'")
+                self.counts["anchors"] += 1
 
     def check_subagent_parity(self) -> None:
         skill_path = self.root / "repo-disclosure" / "SKILL.md"
@@ -318,6 +355,12 @@ class Validator:
                 )
 
     def run(self) -> int:
+        for dirname in MAINTAINED_DIRS:
+            skill = self.root / dirname
+            if not (skill / "SKILL.md").is_file():
+                self.fail(f"{dirname}/SKILL.md: missing skill")
+            self.check_codex_policy(skill)
+
         files = iter_maintained_files(self.root)
         self.counts["files"] = len(files)
 
