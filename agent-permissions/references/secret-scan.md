@@ -3,14 +3,14 @@
 Run from the repo root. Report **names and locations only** (never values) so the report is not itself a leak. Install what is missing (`brew install gitleaks trufflehog`, `winget install gitleaks`, `pip install detect-secrets`); if a scanner cannot be installed, say so and fall back to the `find`/`git` checks.
 
 ```bash
-# 1. Worktree scan INCLUDING untracked and ignored files — this is what the agent can read.
-gitleaks dir -v --no-banner .
+# 1. Worktree scan INCLUDING untracked and ignored files — always pass --redact so values stay out of the transcript.
+gitleaks dir -v --no-banner --redact .
 
-# 2. History scan — secrets deleted from HEAD are still readable via git log / git show.
-gitleaks git -v --no-banner .
+# 2. History scan — secrets deleted from HEAD (including non-HEAD branches) are still readable via git log / git show.
+gitleaks git -v --no-banner --redact .
 
-# 3. Live-credential triage: verified findings are active and must be rotated, not deleted.
-trufflehog filesystem . --results=verified --no-update
+# 3. Live-credential triage: TruffleHog prints raw values by default and has no --redact flag; strip Raw/RawV2 before reading.
+trufflehog filesystem . --results=verified --no-update --json | jq -c '{detector: .DetectorName, verified: .Verified, file: .SourceMetadata.Data.Filesystem.file, line: .SourceMetadata.Data.Filesystem.line}'
 
 # 4. What is on disk that git never sees.
 git status --ignored --porcelain | head -50
@@ -19,9 +19,9 @@ find . \( -name '.env*' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' -o -n
   -o -name '.npmrc' -o -name '.netrc' -o -name 'serviceAccount*.json' -o -name '*credential*' \) \
   -not -path '*/node_modules/*' -not -path './.git/*'
 
-# 5. Tokens hidden in git plumbing.
-git remote -v
-git config --local --list | grep -Ei 'url|token|password|insteadof|fsmonitor|hooks'
+# 5. Tokens and executable hooks hidden in git plumbing — redact embedded URL credentials and list matching keys only.
+git remote -v | sed -E 's#(https?://)[^/@[:space:]]+@#\1REDACTED@#g'
+git config --local --list --name-only | grep -Ei 'url|token|password|extraheader|insteadof|fsmonitor|hooks|filter|gpg\.program|worktree'
 
 # 6. Symlinks that escape the repo.
 find . -type l -not -path '*/node_modules/*' -exec ls -ld {} +
@@ -31,7 +31,8 @@ env | grep -Ei '(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASSWD|_CREDENTIAL|_DSN|_URL|_UR
 
 # 8. Home credential stores and other agents' state (existence only).
 ls -d ~/.ssh ~/.aws ~/.azure ~/.config/gcloud ~/.kube ~/.docker ~/.gnupg ~/.netrc ~/.git-credentials \
-  ~/.config/gh ~/.npmrc ~/.pypirc ~/.claude ~/.claude.json ~/.codex ~/.gemini ~/.cursor ~/.config/opencode 2>/dev/null
+  ~/.config/gh ~/.npmrc ~/.pypirc ~/.claude ~/.claude.json ~/.codex ~/.gemini ~/.cursor \
+  ~/.config/opencode ~/.local/share/opencode ~/.local/state/opencode 2>/dev/null
 
 # 9. Connected tools with ambient auth (exit status only; do not print identities into the report).
 gh auth status >/dev/null 2>&1 && echo "gh: authenticated"

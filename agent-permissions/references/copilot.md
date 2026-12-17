@@ -1,84 +1,59 @@
 # GitHub Copilot: hardening reference
-Verified against: docs.github.com as of 2026-08-30.
+Verified against: docs.github.com as of 2026-12-18; Copilot CLI **1.0.128** (2026-12-16). Not run locally: CLI behaviour below is from the docs and changelog.
 
-Three distinct products with three distinct control planes: **Copilot Chat/completions** (content exclusion, settings-UI only), the **Copilot coding agent** (firewall, settings-UI only), and **Copilot CLI** (files, partly repo-committable).
+Three products, three control planes: **Copilot Chat** in the IDE (content exclusion, settings UI), **Copilot cloud agent** (firewall, settings UI), and **Copilot CLI** (files; the hardening keys are user or admin scope, not repo scope).
 
 ## Config surfaces
 
 | File / location | Scope | Committed to repo? | Precedence / trust notes |
 |---|---|---|---|
-| Settings → Copilot → **Content exclusion** | repo / org / enterprise | **no: settings UI only** | Repo admins, org owners, enterprise owners can edit; the "Maintain" role can view only. There is no `.github/copilot` content-exclusion file and no `copilot.exclude` repo key in primary docs. **[UNVERIFIED that no such file exists; no doc for one was found.]** |
-| Settings → Copilot → **Internet access** (coding agent firewall) | org / repo | no | Org: `Enabled` / `Disabled` / `Let repositories decide`. Repo-level toggle exists only if the org says "let repositories decide". Two independent switches: **Enable firewall** and **Recommended allowlist**. |
-| Actions variables `COPILOT_AGENT_FIREWALL_ALLOW_LIST`, `COPILOT_AGENT_FIREWALL_ALLOW_LIST_ADDITIONS` | repo | yes | The first replaces the default list (comma-separated hosts), the second adds to it. Current firewall page says only that "Previous configurations saved as Actions variables will be maintained"; the UI has superseded them. **[Partially verified: the variables are real but appear legacy as of 2026-08.]** |
-| `.github/workflows/copilot-setup-steps.yml` | repo | yes | Coding-agent environment customization: runner, `permissions:` block, services, ≤59 min timeout. Executable configuration. |
-| Built-in defaults | - | no | Copilot CLI cascade layer 1. |
-| MDM managed settings | machine | no | Layer 2. |
-| `~/.copilot/settings.json` (or `$COPILOT_HOME`, or `--config-dir=DIRECTORY`) | user | no | Layer 3. JSONC, user-editable. |
-| `.github/copilot/settings.json` | repo | **yes** | Layer 4: the repo-enforceable Copilot CLI surface. |
-| `.github/copilot/settings.local.json` | repo dir | no, **should be gitignored** | Layer 5, personal override layer. |
-| Environment variables | shell | - | Layer 6. |
-| Command-line flags | invocation | - | Layer 7, highest. |
-| `~/.copilot/config.json` | user | no | Auto-managed state: do not edit. Holds `trustedFolders` array. |
-| `~/.copilot/permissions-config.json` | user | no | Saved approvals per location. A **grant store, not a policy file**; it only ever widens. |
-| `~/.copilot/mcp-config.json`, `lsp-config.json`, `copilot-instructions.md` | user | no | MCP servers, LSP, instruction text. |
-| `.claude/settings.json`, `.claude/settings.local.json` | repo | yes | **Also consumed by Copilot CLI** for a shared cross-tool subset: `companyAnnouncements`, `disableAllHooks`, `enabledPlugins`, `extraKnownMarketplaces`, `hooks`. A repo-committed Claude hooks block therefore runs under Copilot CLI too. |
+| MDM `managed-settings.json` (`/Library/Application Support/GitHubCopilot/`, `/etc/github-copilot/`, `%ProgramFiles%\GitHubCopilot\`, or `HKLM\SOFTWARE\Policies\GitHubCopilot`); server-managed settings | machine / account | no | The only place for `permissions.deny`/`ask`/`allow`/`limitTo` rules. Managed `sandbox` values are a floor users cannot relax. On POSIX the file must be root-owned, not a symlink, not world-writable. |
+| `~/.copilot/settings.json` (or `$COPILOT_HOME`) | user | no | **Main hardening file for an individual.** JSONC. |
+| `.github/copilot/settings.json` | repo | **yes** | Reads **only**: `deniedUrls`, `disabledMcpServers`, `disabledSkills` (union, add-only), `respectGitignore` (tighten-only), `disableAllHooks`, `hooks`, `enabledPlugins`, `extraKnownMarketplaces`, `companyAnnouncements`, `model`, `effortLevel`, `contextTier`, `includeCoAuthoredBy`, `mergeStrategy`. Verbatim: "Any other keys—including keys that are valid in the user configuration file—are silently ignored." |
+| `.github/copilot/settings.local.json` | repo dir | no, **should be gitignored** | Personal override layer. |
+| `.github/hooks/*.json` | repo | **yes** | Hooks for Copilot CLI (after folder trust) **and the cloud agent** (no trust step documented). |
+| `.claude/settings.json`, `.claude/settings.local.json` | repo | yes | Copilot CLI also reads `hooks`, `disableAllHooks`, `enabledPlugins`, `extraKnownMarketplaces`, `companyAnnouncements` from here. |
+| `.github/agents/*.agent.md`, `.claude/agents/` | repo | yes | Custom agents; frontmatter can carry agent-scoped hooks. |
+| `/etc/github-copilot/policy.d/*.json` · `C:\ProgramData\GitHub\Copilot\policy.d\*.json` | machine | no | Policy hooks: always run, and ignore `disableAllHooks`. |
+| `~/.copilot/config.json` | user | no | Auto-managed state, holds `trustedFolders`. Do not edit. |
+| `~/.copilot/permissions-config.json` | user | no | Saved approvals per location. A **grant store**: it has no deny or ask rules and only ever widens. |
+| `~/.copilot/mcp-config.json` | user | no | MCP servers. |
+| Settings → Copilot → **Content exclusion** | repo / org / enterprise | **no** | UI, or REST API for org and enterprise. Repo-level exclusion exists only for organisation-owned repos. No repo file can assert it. |
+| Settings → Copilot → **Internet access** | org / repo | no | Separate sections for the cloud agent and code review. Org: **Enable firewall** and **Recommended allowlist** (each `Enabled` / `Disabled` / `Let repositories decide`, the default), **Allow repository custom rules** (default Enabled), organisation custom allowlist. |
+| `.github/workflows/copilot-setup-steps.yml` | repo | yes | Cloud-agent environment for sessions that run on **Actions** only; cloud-sandbox sessions, the default, ignore it. Executable configuration. |
+
+CLI cascade, lowest to highest: built-in defaults, MDM, user, repo, repo-local, environment variables, flags. Three managed settings break that order and hold from the top: `disableBypassPermissionsMode: "disable"`, `sandbox`, and the managed permission rules.
 
 ## What each control actually stops
 
 | Control | Tier | Stops | Does NOT stop |
 |---|---|---|---|
-| Content exclusion (settings UI) | T6 ignore file | Matched paths feeding inline suggestions (VS/VS Code/JetBrains/Vim/Neovim/Xcode/Eclipse) and Chat (VS/VS Code/JetBrains/github.com/GitHub Mobile) | Verbatim: **"Content exclusion is currently not supported in Edit and Agent modes of Copilot Chat in Visual Studio Code and other editors."** Also not Xcode Chat, Eclipse Chat, Azure Data Studio. Also: semantic info leaked indirectly by the IDE (type information, hover-over definitions, build configuration), symlinks, and repositories on remote filesystems. Not listed as supported for Copilot CLI or the coding agent. **[UNVERIFIED: absence from the support table is not an explicit "not supported" statement. Treat content exclusion as providing no agent-mode protection until GitHub says otherwise.]** |
-| Coding agent firewall | T2 egress allowlist | Outbound hosts outside the allowlist. Verbatim: **"Disabling the firewall will allow Copilot to connect to any host, increasing risks of exfiltration of code or other sensitive information."** | Nothing on self-hosted or Windows runners: the firewall is **incompatible** with both and must be disabled there |
-| Recommended allowlist switch | T2 egress allowlist | Narrows to GitHub's published default list | Hosts added on top of it |
-| `deniedUrls` (Copilot CLI) | T2 egress allowlist | Listed URLs/domains: **denial takes precedence** | Egress via a shell command if the sandbox is off |
-| `allowedUrls` (Copilot CLI) | - (loosening) | Nothing; it removes prompting. Supports exact URLs, domain patterns, wildcard subdomains | A bare `*` here defeats the point |
-| `sandbox.enabled` (Copilot CLI, default `false`) | T1 OS sandbox | Microsoft eXecution Container: Seatbelt (macOS), Bubblewrap (Linux), ProcessContainer (Windows). By default read/write at and below CWD; unselecting "Include working directory" blocks `.git`; individual paths can be marked Denied; network can be fully isolated or restricted to block local network; macOS **keychain access is off by default** | Reads inside the CWD subtree. **[UNVERIFIED: exact `sandbox.*` key names beyond `sandbox.enabled`. Run `copilot help sandbox` to enumerate.]** |
-| `permissions.disableBypassPermissionsMode: "disable"` | T4 harness deny rule | `--allow-all` / `--yolo` / `--allow-all-tools` | **[UNVERIFIED whether it survives a CLI `--yolo` when set at repo level; the cascade table puts flags above repo settings, but the setting's stated purpose implies it should hold.]** |
-| `--deny-tool 'Kind(argument)'` | T4 harness deny rule | Verbatim: **"Deny rules always take precedence over allow rules, even when `--allow-all` is set or a matching approval has been saved in `permissions-config.json`."** | Session-only: not persisted to `permissions-config.json` |
-| `permissions-config.json` approvals | - (grant store) | Nothing; it grants | A committed or inherited file with `{"kind":"write"}` or `{"kind":"mcp","toolName":null}` is a finding |
-| `trustedFolders` in `config.json` | T4 harness deny rule | Untrusted directories | Auto-managed; not repo-assertable |
-| `.claude/settings.json` `disableAllHooks` | T5 hook | All hooks under both Claude Code and Copilot CLI | Hooks are also the repo-side RCE surface: a committed `hooks` block runs under Copilot CLI |
-| `copilot-instructions.md` | T7 instruction file | Nothing; steering only | Any tool call |
-| `askUser` (default `true`) | - | Agent asking clarifying questions | - |
+| `sandbox.enabled` (user or managed; default `false`) | T1 OS sandbox | Deny-by-default: a sandboxed command uses only paths it was granted, so `~/.ssh` is unreadable. Covers shell commands and, by default, MCP and LSP servers. `userPolicy.filesystem.deniedPaths` removes more | Anything in the Git repository; **egress, while `allowedHosts` is empty (the default)**; registry tokens such as `~/.npmrc` while "Allow dev tool access" is on (the default); one-off bypass prompts while `allowBypass` is `true` (the default). Built-in file and web tools get a software check, not OS enforcement |
+| `sandbox.userPolicy.network.allowedHosts` | T2 egress allowlist | Every host not listed, for sandboxed commands. Hostnames, IPs, CIDRs; `*.example.com` excludes the apex | Upload to a listed host (`github.com` gists and PRs) |
+| `sandbox.credentials`; `sandbox.auth.git` / `.gh` | T3 credential scrub | Masks named env vars and injects the real value only for `injectHosts`; Git and `gh` credentials go through a proxy | Secrets in files inside the repo |
+| Managed `permissions.deny` / `ask` | T4 harness deny rule | `Shell(...)`, `PowerShell(...)`, `Read(...)`, `Edit(...)`, `Domain(...)`. Deny always wins; `Edit` also catches `>` redirections and `sed -i`; anything matching no rule defaults to `ask` | Writes whose target comes from a variable; scripts |
+| Managed `permissions.limitTo` (1.0.93+) | T2 egress allowlist | Any agent network request outside the list. User rules and allow-all modes cannot widen it | Network use the CLI cannot see in a shell command |
+| `permissions.disableBypassPermissionsMode: "disable"` (user or managed; **ignored in a repo file**) | T4 harness deny rule | `--yolo`, every `--allow-all*` flag, `/yolo`, `/allow-all` | **Assisted permissions**, where an LLM check approves requests; `COPILOT_ALLOW_ALL` **[UNVERIFIED]** |
+| `--deny-tool 'shell(git push)'` | T4 harness deny rule | The match, even under `--allow-all` or a saved approval | Session only. `write(path)` has no glob support |
+| `deniedUrls` | T4 harness deny rule | Listed URLs, over any allow. The one hardening key a repo can add | Shell egress when the sandbox is off |
+| Hooks (`preToolUse`) | T5 hook | Whatever the script denies | Skipped wholesale when a repo sets `disableAllHooks: true`; only policy hooks survive |
+| Cloud agent firewall | T2 egress allowlist | Hosts off the list, for the Bash tool | **MCP servers and setup steps.** Incompatible with self-hosted and Windows runners, where it must be off |
+| Content exclusion | T6 ignore file | Copilot's own tools opening excluded paths, plus identifiable paths in commands. Covers VS Code, Visual Studio, JetBrains, the CLI and the cloud agent, agent modes included | Verbatim: "not a filesystem security boundary". Indirect access, symlinks, remote filesystems, third-party MCP servers, Xcode and Eclipse chat. **Fails open** when the rules service is unreachable (CLI 1.0.64+) |
+| Assisted permissions (`defaultPermissionMode: "assisted"`, `--assisted-approval`) | model gate | Requests an LLM check judges unsafe | Whatever it misjudges. Not enforced |
+| `copilot-instructions.md`, `AGENTS.md` | T7 instruction file | Nothing; steering only | Any tool call |
 
 ## Rule semantics you must get right
 
-1. **Content exclusion is settings-UI only and does not apply to agent mode.** It is not a repo file, so a repo scan can never confirm it. Do not score a repo as protected because someone mentions content exclusion.
-2. **Content exclusion syntax** (in the "Repositories and paths to exclude" box):
-   ```yaml
-   # files anywhere
-   "*":
-     - "/path/to/file"
-
-   # files in a specific repo
-   REPOSITORY-REFERENCE:
-     - "/PATH/TO/DIRECTORY/OR/FILE"
-     - "/PATH/TO/DIRECTORY/OR/FILE"
-   ```
-3. **`permissions.disableBypassPermissionsMode: "disable"` is the key hardening knob**: it neuters `--allow-all` / `--yolo`. Setting it in `.github/copilot/settings.json` makes it repo-enforced, subject to the cascade caveat above.
-4. **Deny always wins in Copilot CLI**: both `deniedUrls` over `allowedUrls`, and `--deny-tool` over `--allow-tool`, saved approvals, and `--allow-all`. This is the opposite of OpenCode's last-match-wins.
-5. **`permissions-config.json` is a grant store, not a policy file.** Structure:
-   ```json
-   {
-     "locations": {
-       "/absolute/path/to/repo": {
-         "tool_approvals": [
-           { "kind": "commands", "commandIdentifiers": ["git:*"] },
-           { "kind": "write" },
-           { "kind": "mcp", "serverName": "github-mcp-server", "toolName": null }
-         ],
-         "allowed_directories": ["/absolute/directory/paths"]
-       }
-     }
-   }
-   ```
-   `kind` values: `commands` (needs `commandIdentifiers`), `read`, `write`, `mcp` (`serverName` + `toolName`, `null` = all tools on that server), `mcp-sampling`, `memory`, `custom-tool`, `extension-management`, `extension-permission-access`.
-6. **Command matching is literal except for a trailing `:*`.** `git status` matches only `git status`, not `git status --short`. `git:*` matches `git`, `git status`, `git push` but **not** `gitea`. `gh pr:*` matches `gh pr view` but not `gh repo view`. `allowed_directories` must be absolute with symlinks resolved; case-insensitive on Windows; UNC paths blocked unless extended-length.
-7. **Session flags take `Kind(argument)` patterns**: `copilot --allow-tool 'shell(git:*)' --deny-tool 'shell(git push)'`, `--deny-tool='My-MCP-Server(tool_name)'`. They are session-only. Exception: URL domain approvals persist to `allowedUrls` in `settings.json`. `/reset-allowed-tools` revokes session permissions and clears saved approvals for the location.
-8. **GitHub's own warning on the permissive flags**, verbatim: "It is strongly recommended that you only use these options in an isolated environment. You should never use an alias to apply one of these options every time you start Copilot CLI."
-9. **`.claude/settings.json` in a repo affects Copilot CLI**, including `hooks`. Any cross-harness scan must treat a Claude hooks block as a Copilot finding too.
-10. **The firewall is incompatible with self-hosted and Windows runners** and must be disabled there, a real hardening trade-off requiring compensating network controls.
-11. `.github/copilot/settings.local.json` is the personal-override layer and belongs in `.gitignore`.
+1. **A repo cannot harden Copilot CLI beyond deny-lists.** `permissions`, `sandbox`, `allowedUrls`, `askUser` and `autoUpdate` in `.github/copilot/settings.json` are silently ignored. A repo file carrying them is **inert** config: report it as a finding.
+2. **A repo can weaken it.** `disableAllHooks: true` in a repo file skips every hook from every source, the user's own guards included. Only `policy.d` hooks survive.
+3. **The sandbox alone does not limit egress.** `allowOutbound` defaults to `true` and an empty `allowedHosts` adds no restriction.
+4. **The kill switch holds against `--yolo`** from user, server-managed or MDM scope. `"allow-auto-only"` permits assisted permissions; an unrecognised value enforces `"disable"`.
+5. **`COPILOT_ALLOW_ALL=true` also trusts the working directory**, loading its skills, plugins, MCP servers and hooks without a prompt.
+6. **The cloud agent runs repo hooks with all tool permissions pre-granted.** A pull request that edits `.github/hooks/` changes what executes there.
+7. **`permissions-config.json` matching is literal except for a trailing `:*`.** `git status` does not match `git status --short`; `git:*` matches `git push` but not `gitea`. Approval kinds include `commands`, `read`, `write`, `mcp` (`"toolName": null` means every tool on that server). `allowed_directories` entries are absolute with symlinks resolved.
+8. **Flag patterns:** `shell(...)`, `read`, `write(...)`, `url(...)`, `memory`, or an MCP server name. They last one session, except URL approvals, which persist to `allowedUrls`. `/reset-allowed-tools` clears saved approvals for the location.
+9. **Content exclusion syntax differs by level.** A repository takes a plain list; an organisation or enterprise takes a map keyed by `"*"` or a repository reference. A leading `/` anchors to the root, so `"/.env"` misses nested files.
+10. **Platform floors for the sandbox:** Windows 11 25H2 with KB5124010 or 26H1 with KB5124006; Linux `bwrap` ≥ 0.5.0 and `slirp4netns`. Where Windows cannot enforce `deniedPaths`, the command fails rather than running unprotected.
 
 ## Detection checklist
 
@@ -86,37 +61,35 @@ Three distinct products with three distinct control planes: **Copilot Chat/compl
 
 | Check | Severity | Where to look |
 |---|---|---|
-| Repo docs, aliases, scripts, or CI invoking `copilot --allow-all`, `--yolo`, or `--allow-all-tools` with no container | Critical | `README*`, `Makefile`, `package.json`, `.github/workflows/**`, shell aliases in dotfiles committed to the repo |
-| `COPILOT_AGENT_FIREWALL_ALLOW_LIST` set to a broad or wildcard value (replaces the default list) | Critical | repo/org Actions variables; workflow files |
-| Committed `permissions-config.json` granting `{"kind":"write"}` or `{"kind":"mcp","toolName":null}` blanket approvals | Critical | anywhere in the repo, `.github/copilot/` |
-| `.claude/settings.json` `hooks` block (executes under Copilot CLI as well as Claude Code) | Critical | `.claude/settings.json`, `.claude/settings.local.json` |
-| `allowedUrls` containing a bare `*` | Critical | `.github/copilot/settings.json` |
-| `.github/copilot/settings.json` absent, or present without `permissions.disableBypassPermissionsMode: "disable"` | High | `.github/copilot/` |
-| `sandbox.enabled` not `true` (default is `false`) | High | `.github/copilot/settings.json` |
-| `deniedUrls` empty | High | `.github/copilot/settings.json` |
-| `.github/workflows/copilot-setup-steps.yml` with over-broad `permissions:` for `GITHUB_TOKEN`, or installing unvetted tooling | High | that workflow |
+| `--yolo`, `--allow-all*`, or `COPILOT_ALLOW_ALL` with no container | Critical | `README*`, `Makefile`, `package.json`, `.github/workflows/**`, devcontainer, `.env*` |
+| Repo-registered hooks, unreviewed | Critical | `.github/hooks/*.json`; `hooks` in `.github/copilot/settings.json` and `.claude/settings*.json`; `.github/agents/` frontmatter |
+| `COPILOT_AGENT_FIREWALL_ALLOW_LIST` set broadly (it replaces the default list) **[UNVERIFIED that it is still read at run time]** | High | Actions variables, workflow files |
+| `disableAllHooks: true` in a repo file | High | `.github/copilot/settings.json`, `.claude/settings.json` |
+| Inert hardening keys: `permissions`, `sandbox`, `allowedUrls`, `askUser`, `autoUpdate` | High | `.github/copilot/settings.json` |
+| `copilot-setup-steps.yml` with broad `GITHUB_TOKEN` `permissions:` or unvetted installs | High | that workflow |
+| `enabledPlugins` or `extraKnownMarketplaces` from an unvetted source | High | `.github/copilot/settings.json`, `.claude/settings.json` |
+| `deniedUrls` empty | Medium | `.github/copilot/settings.json` |
 | `.github/copilot/settings.local.json` not in `.gitignore` | Medium | `.gitignore` |
-| `mcp-config.json` committed with servers granting blanket tool access | Medium | repo tree |
-| `.claude/settings.json` does not set `disableAllHooks` where the repo intends no hooks | Medium | `.claude/settings.json` |
-| `.gitignore` does not cover secret patterns: the only repo-visible signal, since content exclusion is settings-side | Medium | `.gitignore` |
-| `autoUpdate: true` left on in a locked-down environment | Low | `.github/copilot/settings.json` |
 
-**Must verify out-of-band** (GitHub settings UI; no repo file can assert these):
+**Must verify out-of-band:**
 
 | Check | Severity | Where to look |
 |---|---|---|
-| Coding agent **Internet access**: firewall not Enabled, or Recommended allowlist not Enabled | Critical | Settings → Copilot → Internet access (org, then repo if "let repositories decide") |
-| Self-hosted or Windows runners in use → firewall is necessarily off; compensating network controls needed | Critical | `copilot-setup-steps.yml` runner label + firewall settings |
-| **Content exclusion** not configured for secret paths | High, but annotate coverage: no Edit/Agent mode, no documented CLI or coding-agent coverage, no symlinks, no remote filesystems | Settings → Copilot → Content exclusion (repo / org / enterprise) |
-| `~/.copilot/permissions-config.json` carrying blanket `write` / `mcp` `toolName: null` approvals for this repo's absolute path | High | user config dir (`$COPILOT_HOME`, default `~/.copilot`) |
-| `~/.copilot/settings.json` not setting `permissions.disableBypassPermissionsMode` or `sandbox.enabled` | High | user config |
-| `~/.copilot/config.json` `trustedFolders` containing unexpected paths | Medium | user config |
-| Sandbox configured with "Include working directory" left on where `.git` access should be blocked, or macOS keychain access enabled | Medium | `copilot help sandbox`; sandbox settings |
-| `~/.copilot/mcp-config.json` servers not needed by this repo | Medium | user config |
+| Cloud agent firewall or Recommended allowlist not enabled | Critical | Settings → Copilot → Internet access |
+| Self-hosted or Windows runners: firewall necessarily off | Critical | runner label in `copilot-setup-steps.yml` |
+| `sandbox.enabled` not `true` | High | `~/.copilot/settings.json`, managed settings |
+| Sandbox on with `allowedHosts` empty | High | same |
+| `disableBypassPermissionsMode` unset | High | same |
+| **Allow repository custom rules** left Enabled: repo admins can widen egress | High | org → Copilot → Internet access |
+| Blanket `write` or `mcp` `toolName: null` approvals for this repo | High | `~/.copilot/permissions-config.json` |
+| `allowedUrls` containing a bare `*` | High | `~/.copilot/settings.json` |
+| `defaultPermissionMode: "assisted"` | Medium | `~/.copilot/settings.json` |
+| Content exclusion not configured for secret paths | Medium, best-effort even when set | Settings → Copilot → Content exclusion |
+| Unexpected `trustedFolders`; unneeded MCP servers | Medium | `~/.copilot/config.json`, `~/.copilot/mcp-config.json` |
 
 ## Hardened baseline
 
-### `.github/copilot/settings.json`: the repo-committable Copilot CLI surface
+### `~/.copilot/settings.json`: user level, the load-bearing file
 
 ```json
 {
@@ -124,39 +97,22 @@ Three distinct products with three distinct control planes: **Copilot Chat/compl
     "disableBypassPermissionsMode": "disable"
   },
   "sandbox": {
-    "enabled": true
-  },
-  "allowedUrls": [
-    "https://github.com",
-    "https://*.githubusercontent.com",
-    "https://registry.npmjs.org"
-  ],
-  "deniedUrls": [
-    "http://169.254.169.254",
-    "http://metadata.google.internal",
-    "http://localhost",
-    "http://127.0.0.1"
-  ],
-  "askUser": true,
-  "autoUpdate": false
-}
-```
-
-Add to `.gitignore`:
-
-```
-.github/copilot/settings.local.json
-```
-
-### `~/.copilot/settings.json`: user level, same keys, so unhardened repos still land closed
-
-```json
-{
-  "permissions": {
-    "disableBypassPermissionsMode": "disable"
-  },
-  "sandbox": {
-    "enabled": true
+    "enabled": true,
+    "allowBypass": false,
+    "userPolicy": {
+      "network": {
+        "allowedHosts": [
+          "github.com",
+          "*.github.com",
+          "*.githubusercontent.com",
+          "registry.npmjs.org"
+        ],
+        "blockedHosts": [
+          "169.254.169.254",
+          "metadata.google.internal"
+        ]
+      }
+    }
   },
   "allowedUrls": [],
   "deniedUrls": [
@@ -166,48 +122,88 @@ Add to `.gitignore`:
 }
 ```
 
-### Content exclusion: **settings UI only, cannot be committed**
+Fit `allowedHosts` to the registries the build uses. `allowBypass: false` stops `grep` and `glob` asking to step outside when the sandbox blocks them. While dev tool access stays on, add `sandbox.userPolicy.filesystem.deniedPaths` entries, as absolute paths, for `~/.npmrc` and similar token files; installs that need those tokens then fail.
 
-Paste into Settings → Copilot → Content exclusion, "Repositories and paths to exclude":
+### `.github/copilot/settings.json`: what a repo can add
+
+```json
+{
+  "deniedUrls": [
+    "http://169.254.169.254",
+    "http://metadata.google.internal"
+  ],
+  "respectGitignore": true
+}
+```
+
+Add `.github/copilot/settings.local.json` to `.gitignore`.
+
+### Managed settings: organisations
+
+```json
+{
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "deny": [
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)"
+    ],
+    "ask": ["Shell(git push *)", "Shell(gh *)"],
+    "limitTo": ["github.com", "*.github.com", "registry.npmjs.org"]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true
+  }
+}
+```
+
+With any rule list present, an operation matching nothing defaults to `ask`. An invalid `limitTo` entry is enforced as an empty list, which denies every domain. Host rules are not supported in server-managed files; use the device-managed file.
+
+### Content exclusion: settings UI or REST only
+
+Organisation or enterprise, "Repositories and paths to exclude":
 
 ```yaml
 "*":
-  - "/.env"
-  - "/.env.*"
-  - "/**/*.pem"
-  - "/**/*.key"
-  - "/**/id_rsa*"
-  - "/**/.netrc"
-  - "/**/.npmrc"
-  - "/secrets/**"
+  - "**/.env"
+  - "**/.env.*"
+  - "**/*.pem"
+  - "**/*.key"
+  - "**/id_rsa*"
+  - "**/.netrc"
+  - "**/.npmrc"
+  - "**/secrets/**"
 ```
 
-State in the report that this provides **no agent-mode protection** and cannot be verified from the repo.
+At repository level, paste the same patterns as a plain list without the `"*":` key. State in the report that this is best-effort and cannot be verified from the repo.
 
-### Coding agent firewall: settings UI only
+### Cloud agent: settings UI only
 
-Settings → Copilot → Internet access: **Enable firewall = on**, **Recommended allowlist = on**. If extra hosts are genuinely needed, add them in the UI rather than resurrecting `COPILOT_AGENT_FIREWALL_ALLOW_LIST` (which *replaces* the default list); `COPILOT_AGENT_FIREWALL_ALLOW_LIST_ADDITIONS` is the additive legacy form.
-
-**Ignored / not settable from repo scope:** content exclusion, the firewall toggles, org-level Internet access policy, `trustedFolders`, and `permissions-config.json` (a user-side grant store; never commit one). Note also that **environment variables and CLI flags sit above `.github/copilot/settings.json`** in the cascade, so every repo-level key above is a default, not a guarantee.
+Settings → Copilot → Internet access: **Enable firewall** on, **Recommended allowlist** on, **Allow repository custom rules** off at org level. Extra hosts go in the organisation custom allowlist.
 
 ## Verify at runtime
 
-- `copilot help sandbox`: enumerates the actual `sandbox.*` keys, which the docs do not list.
-- `--config-dir=DIRECTORY` / `$COPILOT_HOME`: confirm which config dir is live before reading `~/.copilot/*`.
-- Inspect the grant store for this repo: read `~/.copilot/permissions-config.json` and look up the repo's absolute path under `locations`. Run `/reset-allowed-tools` in-session to clear saved approvals for the location.
-- Test deny precedence: `copilot --allow-all --deny-tool 'shell(env)'` and confirm `env` is still refused.
-- Test the bypass kill switch: with `disableBypassPermissionsMode: "disable"` in place, launch with `--yolo` and confirm prompting still occurs (this is the **[UNVERIFIED]** cascade interaction; resolve it empirically before relying on it).
-- Coding agent firewall: check the agent session logs for blocked-host entries, and compare against <https://docs.github.com/en/copilot/reference/copilot-allowlist-reference>.
-- Cross-harness: `cat .claude/settings.json` and confirm no `hooks` block, or that `disableAllHooks` is set.
+- `/sandbox policy` shows the effective sandbox policy. Inside a sandboxed shell, `cat ~/.ssh/id_rsa` and `curl https://example.com` should both fail.
+- Launch with `--yolo`: expect the warning that bypass permissions mode is disabled in your settings.
+- `copilot --deny-tool 'shell(env)'`, then ask for `env`: expect a refusal.
+- Look up this repo's absolute path under `locations` in `~/.copilot/permissions-config.json`.
+- Cloud agent: check session logs for blocked-host entries.
 
 ## Sources
 
-- <https://docs.github.com/en/copilot/concepts/context/content-exclusion>
-- <https://docs.github.com/en/copilot/how-tos/configure-content-exclusion/exclude-content-from-copilot>
-- <https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/customize-the-agent-firewall>
-- <https://docs.github.com/en/copilot/reference/copilot-allowlist-reference>
-- <https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/customize-the-agent-environment>
 - <https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference>
-- <https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/allowing-tools>
+- <https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference>
+- <https://docs.github.com/en/copilot/reference/hooks-reference>
 - <https://docs.github.com/en/copilot/how-tos/cloud-and-local-sandboxes/configuring-local-sandbox-settings>
-- <https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/configure-copilot-cli>
+- <https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/understanding-local-sandboxing>
+- <https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/content-exclusion>
+- <https://docs.github.com/en/copilot/how-tos/configure-content-exclusion/exclude-content-from-copilot>
+- <https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-the-firewall>
+- <https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/customize-the-agent-environment>
+- <https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/allowing-tools>
+- <https://github.com/github/copilot-cli/blob/main/changelog.md>
