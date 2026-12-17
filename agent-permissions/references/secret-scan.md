@@ -1,6 +1,8 @@
 # Reach inventory commands
 
-Run from the repo root. Report **names and locations only** (never values) so the report is not itself a leak. Install what is missing (`brew install gitleaks trufflehog`, `winget install gitleaks`, `pip install detect-secrets`); if a scanner cannot be installed, say so and fall back to the `find`/`git` checks.
+Run from the repo root. Report **names and locations only**. Install missing scanners where permitted. If a scanner remains unavailable, record the gap and continue with the `find` and `git` checks.
+
+[TruffleHog verification](https://trufflesecurity.com/docs/how-we-handle-your-data) can contact the issuing service. Only run step 3 when live verification is authorised and `jq` is available.
 
 ```bash
 # 1. Worktree scan INCLUDING untracked and ignored files — always pass --redact so values stay out of the transcript.
@@ -9,7 +11,8 @@ gitleaks dir -v --no-banner --redact .
 # 2. History scan — secrets deleted from HEAD (including non-HEAD branches) are still readable via git log / git show.
 gitleaks git -v --no-banner --redact .
 
-# 3. Live-credential triage: TruffleHog prints raw values by default and has no --redact flag; strip Raw/RawV2 before reading.
+# 3. Skip unless live credential verification is authorised and jq is available.
+# Keep the filter in place so raw credentials stay out of the transcript.
 trufflehog filesystem . --results=verified --no-update --json | jq -c '{detector: .DetectorName, verified: .Verified, file: .SourceMetadata.Data.Filesystem.file, line: .SourceMetadata.Data.Filesystem.line}'
 
 # 4. What is on disk that git never sees.

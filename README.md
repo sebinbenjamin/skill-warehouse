@@ -1,83 +1,114 @@
-# skill-warehouse
+# Skill Warehouse
 
-Agent skills for the safety decisions you make *before* pointing an AI coding agent at a repository.
+Decide whether to share a repository with an AI provider and how much access to give a coding agent. [Already installed? Run an assessment.](#run-an-assessment)
 
-Two questions, in order. May this code reach this provider at all? And once it does, how narrowly is the agent confined?
+| Start with | When you need to decide | What you get |
+| --- | --- | --- |
+| [`repo-disclosure`](repo-disclosure/SKILL.md) | May this provider receive the code, history, or tool output under this plan? | Separate verdicts for reading files and running tools, with exclusions and approvals needed. |
+| [`agent-permissions`](agent-permissions/SKILL.md) | What can an agent read, run, or send from this machine, CI workflow, or cloud environment? | A verdict for each target and session mode, with proposed configuration changes and manual fixes. |
 
-## Skills
+## Before you start
 
-| Skill | Decides | Reach for it when |
-| :-- | :-- | :-- |
-| [`repo-disclosure`](repo-disclosure/SKILL.md) | Whether a repository may be disclosed to an AI provider that can retain or train on what it receives. | You are about to use a new provider, tier, or model on a repo you do not fully own. |
-| [`agent-permissions`](agent-permissions/SKILL.md) | What an agent harness may read, run, and reach from this repo and machine, and what enforced limits to apply. | You are setting up a harness, enabling auto mode, or letting an agent run unattended. |
+**Run `repo-disclosure` with a separate, approved provider.** For example, if you're evaluating provider B, open the project with approved provider A and keep every worker on A. If no separate provider is approved, stop before opening the project in an agent.
 
-Both are user-invoked. They cost nothing in context, and Claude Code blocks the model from firing them itself. Type `/repo-disclosure` or `/agent-permissions`. [Several harnesses that can load them ignore that setting.](#other-harnesses)
+Have the exact plan or endpoint and intended use ready. The skill estimates token usage and asks you to confirm the models and coverage before scanning. It uses `gitleaks` for the final report check.
 
-A run is not free. Before it scans, `repo-disclosure` sizes the repository, states a token estimate, and asks which approved models should read and which should decide. Where the harness has subagents, the reading goes to them and only the findings come back.
+For `agent-permissions`, use a session authorised to inspect the machine and repository. The inventory extends to home directories, credential stores, and connected tools. The skill proposes changes and waits for approval before editing settings.
 
-`agent-permissions` audits local harnesses (Claude Code, Codex CLI, OpenCode, Antigravity CLI, Gemini CLI, Cursor / Grok Build, GitHub Copilot, Aider, Cline, Roo Code [archived], Amp, Kiro) plus unattended CI workflows and cloud agents, loading a reference only for the targets it detects.
+Both skills can use TruffleHog. [Live verification](https://trufflesecurity.com/docs/how-we-handle-your-data) can send credentials to the issuing service. The skills skip that check unless it is authorised and `jq` is available to filter the output.
 
 ## Install
 
-Claude Code discovers skills in `~/.claude/skills/` and, per project, `.claude/skills/`. An entry there may be a symlink. Claude Code follows it and reads `SKILL.md` from the target; pin the checkout to a reviewed tag or commit rather than auto-pulling security skills silently:
+Clone this repository outside the project you want to assess. Review the revision and save its commit ID for future updates.
 
-```bash
-git clone https://github.com/sebinbenjamin/skill-warehouse
+```sh
+git clone https://github.com/sebinbenjamin/skill-warehouse.git
 cd skill-warehouse
-# optional: git checkout <reviewed-tag-or-sha>
-mkdir -p ~/.claude/skills
-ln -s "$PWD/repo-disclosure"   ~/.claude/skills/repo-disclosure
-ln -s "$PWD/agent-permissions" ~/.claude/skills/agent-permissions
+git rev-parse HEAD
 ```
 
-Copy instead where symlinks are awkward (on Windows, Git Bash's `ln -s` silently deep-copies unless `MSYS=winsymlinks:nativestrict` is set alongside Developer Mode or an elevated shell), and re-copy after reviewing updates:
+Copy the **complete skill folders**, including `references/` and `agents/`. Several [other harnesses](#other-harnesses) read shared directories such as `~/.agents/skills/`. Check which tools can start a scan automatically before installing there.
 
-```bash
-cp -r repo-disclosure agent-permissions ~/.claude/skills/
+| Harness | Personal installation | One project, relative to its root |
+| --- | --- | --- |
+| [Codex CLI](https://learn.chatgpt.com/docs/build-skills) | `~/.agents/skills/` | `.agents/skills/` |
+| [Claude Code](https://code.claude.com/docs/en/skills) | `~/.claude/skills/` | `.claude/skills/` |
+
+Run one example from the checkout. Both install the two skills for your Codex user. For Claude Code, change `.agents` to `.claude` in the destination. For one project, use the absolute path to its skills directory. To install just one skill, remove the other name from the list.
+
+**PowerShell**
+
+```powershell
+$dest = Join-Path $HOME '.agents/skills'
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
+foreach ($skill in 'repo-disclosure', 'agent-permissions') {
+    if (Test-Path -LiteralPath (Join-Path $dest $skill)) {
+        Write-Warning "Already installed, skipping $skill"
+        continue
+    }
+    Copy-Item -LiteralPath $skill -Destination $dest -Recurse
+}
 ```
 
-Swap `~/.claude/skills/` for `.claude/skills/` to scope them to a single project.
+**Bash or Zsh**
 
-Verify with `/skills`, which lists what loaded. Claude Code watches skill directories and picks up changes without a restart; if a new skill does not appear, run `/reload-skills` (added in v2.1.152).
+```sh
+dest="$HOME/.agents/skills"
+mkdir -p "$dest" && for skill in repo-disclosure agent-permissions; do
+    if [ -e "$dest/$skill" ] || [ -L "$dest/$skill" ]; then
+        echo "Already installed, skipping $skill"
+        continue
+    fi
+    cp -R "$skill" "$dest/"
+done
+```
+
+Check for `SKILL.md`, `agents/openai.yaml`, and `references/` inside each installed folder. The examples skip existing folders. To update, review the changes since your installed commit, back up any local edits, and replace the old copies. If you use symlinks, keep the linked checkout pinned to a reviewed commit.
 
 ### Other harnesses
 
-`agent-permissions` *audits* eleven harness families, and ten of the eleven can also *run* it (all except Aider): they read `SKILL.md` from either `.claude/skills/` or the cross-vendor `.agents/skills/` convention (Antigravity CLI reads `.agents/skills/` and drops workspace `.gemini/skills/`; Kiro CLI ≥ 3.7.1 also reads `.agents/skills/`). Keeping the checkout in `~/.agents/skills/` and symlinking it into `~/.claude/skills/` reaches them at once.
+For tools and environments you can **audit**, see [assessment targets](agent-permissions/SKILL.md#assessment-target). The table below covers **running** the skills. Where manual invocation is unverified, assume the agent can start a scan automatically and check its skill permissions before installing.
 
-Running them elsewhere loses a protection. Both skills set `disable-model-invocation: true`, which **Claude Code, Cursor (now Grok Build), and OpenCode honour**. Copilot CLI, Gemini CLI (and Antigravity CLI), Amp, Kiro, Cline, and Roo ignore the field outright, and Codex CLI wants `allow_implicit_invocation: false` in a sidecar `agents/openai.yaml` instead. Where the field is ignored, the model can start an assessment on its own unless you configure it otherwise: Kiro has a `skill` capability, Gemini CLI has `/skills disable <name>`, and OpenCode also supports `opencode/autoinvoke: false` and `policies` `skill.use`.
+<details>
+<summary>Project install paths and invocation controls</summary>
 
-Per-harness paths and citations: [`research/skill-install.md`](research/skill-install.md).
+| Harness | Project directory | Manual invocation enforced? |
+| --- | --- | --- |
+| [Cursor / Grok Build, Agents Window](https://docs.grok.com/build/agents-window/skills) | `.agents/skills/` | Explicit `/skill-name` required for context inclusion |
+| [OpenCode V2](https://opencode.ai/docs/skills/) | `.opencode/skills/` | Hidden from the model's list, still loadable by ID |
+| [Amp](https://ampcode.com/docs/customize/skills) | `.agents/skills/` | Unverified |
+| [Antigravity CLI](https://antigravity.google/docs/skills/) | `.agents/skills/` | Unverified |
+| [Cline](https://docs.cline.bot/customization/skills) | `.cline/skills/` | Unverified |
+| [Gemini CLI](https://geminicli.com/docs/cli/skills/) | `.gemini/skills/` | Unverified |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) | `.github/skills/` | Unverified |
+| [Kiro](https://kiro.dev/docs/skills/) | `.kiro/skills/` | Unverified |
+| [Roo Code (archived)](https://roocodeinc.github.io/Roo-Code/features/skills/) | `.roo/skills/` | Unverified |
 
-## Enforced, model gate, advisory, inert
+</details>
 
-Both skills rank controls by enforceability, not by how protective they look:
+## Run an assessment
 
-| | Tier | Enforced by |
-| :-- | :-- | :-- |
-| **Enforced** | T1 OS sandbox · T2 egress allowlist · T3 credential scrub · T4 harness deny rule · T5 hook | Outside the model: the OS, the network, or the harness's rule engine |
-| **Model gate** | M classifier reviewer (Claude Code `auto`, Codex `auto_review`, Copilot assisted, Kiro `approve-for-me`) | A classifier model judging calls; reduces click fatigue on contained actions, never closes a finding |
-| **Advisory** | T6 ignore file · T7 instruction file | The model choosing to comply |
+Open the **project being assessed** in the approved session. Use `/skills` in Claude Code or Codex CLI to check that the installed skill appears. In [Claude Code](https://code.claude.com/docs/en/skills), run `/reload-skills` if it is missing. Enter the command in the agent's chat.
 
-A model cannot separate instructions from data, so anything that depends on it obeying is not a control. A line in `AGENTS.md` saying "never read `.env`" stops nothing adversarial; `.cursorignore` does not cover the agent's terminal (and Grok Build's Terminal UI ignores it entirely). Both skills report which tier is doing the work, treat advisory-only and model-gate protections as unclosed, and complement dedicated scanners such as `gitleaks`, `trufflehog`, and Snyk Agent Scan.
+| Decision | Claude Code | Codex CLI |
+| --- | --- | --- |
+| Disclosure | `/repo-disclosure` | `$repo-disclosure` |
+| Permissions | `/agent-permissions` | `$agent-permissions` |
 
-The other failure is inert config: a key placed in a scope the harness ignores, a policy tier that was never implemented, a rule written against a tool name that is never consulted. It is worse than absent config, because someone believes it works.
+Both skills are intended for explicit invocation. [Claude Code](https://code.claude.com/docs/en/skills) uses `disable-model-invocation: true` in the skill frontmatter. [Codex](https://learn.chatgpt.com/docs/build-skills) uses `policy.allow_implicit_invocation: false` in each skill's `agents/openai.yaml`.
 
-## Layout
+## Reading the results
 
-```
-repo-disclosure/SKILL.md          the disclosure decision
-repo-disclosure/references/       sizing commands and the briefs pasted into worker subagents
-agent-permissions/SKILL.md        the hardening decision
-agent-permissions/references/     shared controls, reworked checklist, redacted scan commands,
-                                  per-harness references (incl. Antigravity CLI), and ci-and-cloud.md
-scripts/validate.py               config parser, frontmatter, parity, and link validator (run in CI)
-research/                         dated investigation snapshots (2026-08-30 baseline + 2026-12-18 refresh)
-```
+**Disclosure.** Check the verdict for your intended use. A repository may be safe for static review while running tests would expose live credentials. For **SAFE WITH EXCLUSIONS**, put the reported boundaries in place before sharing. **REQUIRES POLICY/OWNER APPROVAL** and **DO NOT USE** both block the proposed use.
 
-`references/` is the maintained guidance; `research/` holds the dated investigation snapshots (2026-08-30 baseline and `research/2026-12-18/` refresh), left unedited as recorded. [`research/README.md`](research/README.md) maps one to the other and lists known defects.
+**Permissions.** The most restrictive verdict across targets and modes determines the overall result. Check the coverage gaps even with **HARDENED**. The [checklist](agent-permissions/references/checklist.md#verdict-rule) explains how open findings determine the verdict.
 
-## Staleness
+Only `agent-permissions` assigns [control tiers](agent-permissions/references/controls.md#control-tiers). For example, a file rule might block the editor while a shell can still read the same file. Model reviewers and instructions leave the finding open. A setting the harness ignores is **inert**.
 
-Every harness reference opens with a `Verified against:` line naming the docs date and product version it was checked against. Harness security behaviour moves fast, and several findings here are version-gated. Re-check that line against the vendor's current docs before relying on a specific key, and treat anything marked `[UNVERIFIED]` as needing a test on your own machine.
+## Maintaining this repository
 
-[MIT licensed](LICENSE).
+Follow [AGENTS.md](AGENTS.md#editing-guidance) for editing and validation. Check the `Verified against:` date and version in each target reference before applying its examples. Verify any `[UNVERIFIED]` setting in your own environment.
+
+The skills and their references contain the maintained guidance. The [research index](research/README.md) links to dated evidence that may describe older behaviour.
+
+[MIT license](LICENSE)

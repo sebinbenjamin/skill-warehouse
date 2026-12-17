@@ -19,30 +19,25 @@ Report every finding by type, location, risk, and required action. Secret and pe
 
 ## Assessment target
 
-Establish before deciding:
+Before sizing or inspecting the repository, confirm that this session uses a provider already approved for the repository and distinct from the provider under review. If either fact is unknown, pause for clarification. If the session is ineligible, ask the user to invoke the skill in an approved session.
 
-- the provider being assessed, and whether submitted data may be retained, reused, or used for training
-- the intended use: static repository access, agentic/tool execution, or both
-- the scope: repository, worktree, or directory
-- the assessing agent: run the assessment with a provider already approved for the repository; the provider under evaluation must never be the one reading the files; this binds every model that reads a file during the run, including any worker chosen under Scale and delegation
+Identify the exact plan or endpoint, intended use (static access, tool execution, or both), and scope (repository, worktree, or directory). When online, check the provider's current data-use page for retention, reuse, and training terms, including opt-outs or contractual exceptions. If terms are unknown, assume retention and training and state that assumption.
 
-Terms differ across tiers and endpoints of the same provider (consumer vs API vs enterprise, free vs paid, opt-out settings, zero-data-retention agreements); ask the exact plan/tier and check the provider's current data-use page when online rather than relying on memory or the headline policy. Unknown terms are assessed as retention-and-training, with that assumption stated.
-
-Done when target, access mode, scope, and the separation of assessing agent from assessed provider are each known or explicitly assumed.
+Done when the assessing and evaluated providers are confirmed, the assessing provider is approved, and any assumptions about terms, access mode, or scope are recorded.
 
 ## Scale and delegation
 
-Steps 2 to 5 read the repository. That fills the assessing session's context and costs money, so size the job and agree the plan with the user before you read the first file. The exchange runs on every assessment; a small repo just gets a short version of it.
+Agree on cost and coverage before reviewing repository contents, even for a small project.
 
 ### Size the job
 
-Run the sizing commands in `references/subagent-briefs.md`: tracked file count, worktree bytes excluding `.git` and dependency caches, commit count, ten largest directories. Estimate tokens as text bytes divided by four. The history pass grows with commit count and diff size, so estimate that one from `git log -p` bytes, and cap or sample it above 200k tokens. Below roughly 50k tokens total, skip the per-pass breakdown and show a one-line summary. In every case, show the user the counts and this statement before reading any file: workers return citations (kind, location, class), never values, so no secret and no personal record enters the report or this session.
+Run the [sizing commands](references/subagent-briefs.md#sizing-commands). Show the counts and token estimates. Explain which models will read the data. Workers return citations (kind, location, class) without values. An inline review exposes file contents directly to the assessing session.
 
-Done when the user has seen the sizing figures and the estimate before any repository file is read.
+Done when the user has seen the estimates and any proposed sampling limits.
 
 ### Choose models
 
-Every model that reads a file is an assessing agent and must belong to the approved provider named in Assessment target. Show the table, ask one question, and accept the defaults when the user answers with nothing. Refuse a choice that names the provider under assessment and restate the default.
+Use the same approved provider for every role, including retries. Propose the models, coverage, and any retry tier together. For inline review, name only the session model. Ask the user to confirm the plan or choose alternatives. If a choice names the evaluated provider, explain the conflict and offer an eligible model.
 
 | Role | Default | Override when |
 | :-- | :-- | :-- |
@@ -54,19 +49,19 @@ Model ids move faster than this skill. The names above are examples of each tier
 
 When this session itself runs on the provider's cheapest tier, say so with the table and recommend a larger session model for steps 1, 6, 7 and 8. If the user continues, record it in `Read by:` and cap Confidence at Medium.
 
-Done when both roles have a named model from the approved provider, or the user has accepted the defaults.
+Proceed when the user has confirmed the plan and each role has a named model from the approved provider.
 
 ### Dispatch or run inline
 
-Delegation saves context; it does not narrow reach (workers inherit this session's sandbox and permissions; step 7 decides boundaries).
+Treat delegation as a way to save context. Check actual access boundaries in step 7.
 
-Use `references/subagent-briefs.md` for per-harness dispatch shapes, model syntax, worker briefs, and the inline fallback (Claude Code, Codex CLI, and Antigravity CLI support per-call model selection; OpenCode, Gemini CLI, Copilot CLI, Cline CLI, Amp, and Kiro use agent/plugin files; others run inline).
+Use [the worker briefs](references/subagent-briefs.md) for harness-specific dispatch, prompt contents, and the inline fallback. Include any existing authorisation for live credential verification in the restricted-data brief. Without it, skip live verification and record the gap.
 
-Where subagents exist, paste the pass brief, findings schema, and data classes into each worker prompt (workers cannot load this skill). Hold the citation-only lists here, then check each worker's `coverage` entry against assigned paths; re-dispatch any gap once on the next tier up (and do the same if pass 4 returns nothing for a non-public area). Record any remaining gap in `Unknowns` and lower Confidence.
+For delegated passes, check each worker's `coverage` entry against assigned paths. Treat a non-public area with no pass 4 findings as a gap. If the plan includes a retry tier, retry gaps once there. Record remaining gaps in `Unknowns` and lower Confidence.
 
-Without subagents, run the inline fallback from `references/subagent-briefs.md`, state read vs sampled paths in the report, and lower Confidence accordingly.
+For inline review, state which paths were read or sampled and lower Confidence accordingly.
 
-Done when each of passes 2 to 5 is assigned to a worker or to the inline fallback, and the user has confirmed the plan.
+Done when each in-scope pass has a reader and all coverage gaps are accounted for.
 
 ## Data classes
 
