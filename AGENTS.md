@@ -8,12 +8,12 @@ Both set `disable-model-invocation: true`. The human invokes them by typing `/re
 
 Asked for a disclosure or hardening assessment, install the skill if it is missing and then ask the human to type the command. Working through a `SKILL.md` yourself produces an unreviewed imitation that skips the references the process depends on.
 
-Claude Code and Cursor enforce that field. OpenCode, Copilot CLI, Gemini CLI, Amp and Kiro read `SKILL.md` but ignore it, so if you are one of those, nothing stops you but this paragraph: an advisory control, in the vocabulary these skills use. Honour it anyway.
+Claude Code, Cursor (Grok Build), and OpenCode honour that field. Copilot CLI, Gemini CLI, Antigravity CLI, Amp, Kiro, and Cline read `SKILL.md` but ignore it, so if you are one of those, nothing stops you but this paragraph: an advisory control, in the vocabulary these skills use. Honour it anyway.
 
 ## Working in this repo
 
 - `agent-permissions/references/*.md` are loaded on demand, one per detected harness. Editing one changes what the skill does.
-- Config blocks in the references get pasted into people's real security settings. Confirm JSON and TOML still parse before committing a change to one.
+- Config blocks in the references get pasted into people's real security settings. Run `uv run --with pyyaml python scripts/validate.py` before committing to confirm every JSON, JSONC, TOML, YAML, and JS block parses, frontmatters are intact, links resolve, and `Data classes`/`Reach` parity holds.
 - `repo-disclosure/references/subagent-briefs.md` holds prompts pasted verbatim into worker subagents, which cannot load the skill. A brief has to stand alone, so it carries copies of the data classes and the reach list; change either one in `SKILL.md` and change the copy in the same commit.
 - Claims about harness behaviour carry a primary-source URL or an `[UNVERIFIED]` marker, and each reference opens with the docs date and product version it was checked against.
 - `research/` is dated source material, not guidance; see [`research/README.md`](research/README.md). Corrections belong in `references/`; the research files stay as they were recorded.
