@@ -1,6 +1,6 @@
 # Research
 
-Source material, not guidance. These are the investigation notes behind the `agent-permissions` references, recorded as they were found on 2026-08-30 and left unedited since.
+Source material, not guidance. These are dated investigation snapshots behind the `agent-permissions` and `repo-disclosure` references, left unedited as recorded: the original 2026-08-30 baseline (`agent-permissions/`, `skill-install.md`) and the 2026-12-18 refresh (`2026-12-18/`).
 
 Copy configuration from [`agent-permissions/references/`](../agent-permissions/references/), which is the corrected version that is kept current.
 
@@ -10,7 +10,8 @@ Copy configuration from [`agent-permissions/references/`](../agent-permissions/r
 | `agent-permissions/claude-code.md` | `references/claude-code.md` |
 | `agent-permissions/codex.md` | `references/codex.md` |
 | `agent-permissions/other-harnesses.md` | `references/{opencode,gemini-cli,cursor,copilot,other-harnesses}.md` |
-| `skill-install.md` | the install and cross-harness sections of the top-level `README.md` |
+| `skill-install.md` | the install and cross-harness sections of the top-level `README.md` (2026-08-30) |
+| `2026-12-18/*.md` | the 2026-12-18 refresh of all references, `controls.md`, `checklist.md`, `secret-scan.md`, `subagent-briefs.md`, both `SKILL.md` files, and `README.md` |
 
 ## Why it is kept
 
